@@ -511,20 +511,29 @@ function PlayerSession({
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selectedSubtitle]);
 
-  // Stage A: immediately prefetch next episode (+ upcoming episode) source metadata without waiting for current video buffers.
+  // Stage A: prefetch next episode (+ upcoming episode) source metadata when the browser is idle.
   useEffect(() => {
     if (isLive || nextEpisode?.id == null || String(nextEpisode.id) === String(episode?.id)) {
       return;
     }
+    const connection = navigator.connection;
+    if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return;
     let cancelled = false;
-    prefetchEpisodeCatalogSource(video, nextEpisode)
-      .then(() => {
-        if (cancelled || upcomingEpisode?.id == null || String(upcomingEpisode.id) === String(nextEpisode.id)) return;
-        return prefetchEpisodeCatalogSource(video, upcomingEpisode);
-      })
-      .catch(() => {});
+    const run = () => {
+      if (cancelled) return;
+      prefetchEpisodeCatalogSource(video, nextEpisode)
+        .then(() => {
+          if (cancelled || upcomingEpisode?.id == null || String(upcomingEpisode.id) === String(nextEpisode.id)) return;
+          return prefetchEpisodeCatalogSource(video, upcomingEpisode);
+        })
+        .catch(() => {});
+    };
+    const usesIdle = typeof window.requestIdleCallback === 'function';
+    const idleId = usesIdle ? window.requestIdleCallback(run, { timeout: 4000 }) : setTimeout(run, 2000);
     return () => {
       cancelled = true;
+      if (usesIdle) window.cancelIdleCallback(idleId);
+      else clearTimeout(idleId);
     };
   }, [isLive, video, episode?.id, nextEpisode, upcomingEpisode]);
 
@@ -533,9 +542,11 @@ function PlayerSession({
     if (isLive || loadedKey !== currentKey || !currentReady || nextEpisode?.id == null || String(nextEpisode.id) === String(episode?.id)) {
       return;
     }
+    const connection = navigator.connection;
+    if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return;
     let cancelled = false;
     const mediaAbort = new AbortController();
-    (async () => {
+    const run = async () => {
       try {
         const data = await prefetchEpisodeCatalogSource(video, nextEpisode);
         if (cancelled || !data?.streams?.length) return;
@@ -609,10 +620,14 @@ function PlayerSession({
       } catch {
         // Speculative background preload failures are silent
       }
-    })();
+    };
+    const usesIdle = typeof window.requestIdleCallback === 'function';
+    const idleId = usesIdle ? window.requestIdleCallback(run, { timeout: 4000 }) : setTimeout(run, 2000);
 
     return () => {
       cancelled = true;
+      if (usesIdle) window.cancelIdleCallback(idleId);
+      else clearTimeout(idleId);
       mediaAbort.abort();
     };
   }, [currentReady, currentKey, loadedKey, isLive, video, episode?.id, nextEpisode, activeSlot, releasePreloadedMedia]);
@@ -1327,8 +1342,7 @@ function PlayerSession({
       } else if (document.pictureInPictureEnabled) {
         await videoRef.current.requestPictureInPicture();
       }
-    } catch (err) {
-      console.warn('PiP error:', err);
+    } catch {
     }
   };
 
