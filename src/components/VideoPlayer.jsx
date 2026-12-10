@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback, useEffectEvent } from 'react';
-import Hls from 'hls.js';
 import { adaptiveQuality, qualityLadder } from '@/lib/adaptive-quality';
 import { browserSupportsHevc, isHevcSource, playbackSource, sourceResolution } from '@/lib/transcode-sources';
 import {
@@ -1012,31 +1011,39 @@ function PlayerSession({
       if (nativeHls && /Apple/.test(navigator.vendor || '')) {
         videoEl.src = playUrl;
         videoEl.load();
-      } else if (Hls.isSupported()) {
-        const policy = { default: { maxTimeToFirstByteMs: isTranscodedHls ? 50000 : 6000, maxLoadTimeMs: isTranscodedHls ? 55000 : 8000,
-          timeoutRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 600 },
-          errorRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 600 },
-        } };
-        hls = new Hls({ enableWorker: true, lowLatencyMode: !isTranscodedHls, maxBufferLength: isTranscodedHls ? 60 : 30,
-          startPosition: Math.max(0, savedPos), backBufferLength: 120,
-          manifestLoadPolicy: policy, playlistLoadPolicy: policy, fragLoadPolicy: policy });
-        hlsRef.current = hls;
-        hls.on(Hls.Events.MANIFEST_PARSED, applyManifestQuality);
-        if (isTranscodedHls) hls.on(Hls.Events.LEVEL_LOADED, (_, data) => { if (!disposed) setKnownDuration(data.details.totalduration); });
-        hls.on(Hls.Events.ERROR, (_, data) => {
-          if (disposed || failed || !data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !hasPresentedVideo() && fallbackHevc()) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 1) {
-            hls.recoverMediaError();
-          } else if (!recoverInterruptedSource()) fail('Sumber HLS tidak dapat diputar atau sedang offline.');
-        });
-        hls.attachMedia(videoEl);
-        hls.loadSource(playUrl);
-      } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-        videoEl.src = playUrl;
-        videoEl.load();
       } else {
-        fail('Browser ini belum mendukung HLS. Coba browser lain.', 'unsupported');
+        // Load the HLS engine on demand so it stays out of the initial page bundle.
+        import('hls.js').then(({ default: Hls }) => {
+          if (disposed || failed) return;
+          if (Hls.isSupported()) {
+            const policy = { default: { maxTimeToFirstByteMs: isTranscodedHls ? 50000 : 6000, maxLoadTimeMs: isTranscodedHls ? 55000 : 8000,
+              timeoutRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 600 },
+              errorRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 600 },
+            } };
+            hls = new Hls({ enableWorker: true, lowLatencyMode: !isTranscodedHls, maxBufferLength: isTranscodedHls ? 60 : 30,
+              startPosition: Math.max(0, savedPos), backBufferLength: 120,
+              manifestLoadPolicy: policy, playlistLoadPolicy: policy, fragLoadPolicy: policy });
+            hlsRef.current = hls;
+            hls.on(Hls.Events.MANIFEST_PARSED, applyManifestQuality);
+            if (isTranscodedHls) hls.on(Hls.Events.LEVEL_LOADED, (_, data) => { if (!disposed) setKnownDuration(data.details.totalduration); });
+            hls.on(Hls.Events.ERROR, (_, data) => {
+              if (disposed || failed || !data.fatal) return;
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !hasPresentedVideo() && fallbackHevc()) return;
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 1) {
+                hls.recoverMediaError();
+              } else if (!recoverInterruptedSource()) fail('Sumber HLS tidak dapat diputar atau sedang offline.');
+            });
+            hls.attachMedia(videoEl);
+            hls.loadSource(playUrl);
+          } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+            videoEl.src = playUrl;
+            videoEl.load();
+          } else {
+            fail('Browser ini belum mendukung HLS. Coba browser lain.', 'unsupported');
+          }
+        }).catch(() => {
+          if (!disposed && !failed) fail('Pemutar HLS gagal dimuat. Periksa koneksi lalu coba lagi.');
+        });
       }
     } else if (isPromotedStandby) {
       if (Number.isFinite(videoEl.duration)) {
