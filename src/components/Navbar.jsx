@@ -1,26 +1,21 @@
 'use client';
 
-import { useState, useEffect, useRef, Suspense } from 'react';
+import { useState, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Film, Search, X } from 'lucide-react';
 
 function NavbarContent({ initialQuery = '' }) {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const urlQuery = searchParams ? (searchParams.get('q') || '') : '';
-  const [query, setQuery] = useState(initialQuery || urlQuery);
-  const inputRef = useRef(null);
+  const query = urlQuery || initialQuery;
+  return <NavbarSearchInput key={query} initialQuery={query} />;
+}
 
-  useEffect(() => {
-    if (urlQuery) {
-      setQuery(urlQuery);
-    } else if (initialQuery) {
-      setQuery(initialQuery);
-    } else {
-      setQuery('');
-    }
-  }, [urlQuery, initialQuery]);
+function NavbarSearchInput({ initialQuery = '' }) {
+  const router = useRouter();
+  const [query, setQuery] = useState(initialQuery);
+  const inputRef = useRef(null);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -38,7 +33,7 @@ function NavbarContent({ initialQuery = '' }) {
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#090a0f]/95 border-b border-white/5 backdrop-blur-md">
+    <header className="sticky top-0 z-40 w-full bg-[#090a0f]/95 border-b border-white/5">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center gap-3">
 
         {/* Brand Logo (Klik untuk kembali ke Beranda) */}

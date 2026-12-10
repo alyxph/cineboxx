@@ -151,30 +151,8 @@ function SearchContent({
           </div>
         ) : results.length > 0 ? (
           <div className="space-y-4">
-            {/* Search Category & Server Filter Bar */}
+            {/* Search Server Filter Bar */}
             <div className="space-y-2 pb-2 border-b border-white/5">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-                {SEARCH_CATEGORY_FILTERS.map((cat) => {
-                  const count = stats.categoryCounts[cat.id] ?? 0;
-                  const active = activeFilter === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      disabled={active}
-                      onClick={() => handleSelectFilter(cat.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors shrink-0 ${
-                        active
-                          ? 'bg-white text-[#090a0f] font-semibold cursor-default'
-                          : 'bg-[#131622] text-white/90 hover:text-white hover:bg-white/10 font-medium'
-                      }`}
-                    >
-                      {cat.label} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-
               {stats.sources.length > 1 && (
                 <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
                   <span className="text-xs font-medium text-gray-500 mr-1 shrink-0">

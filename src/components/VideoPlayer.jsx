@@ -33,7 +33,7 @@ import {
   RadioOff,
   Tv,
 } from 'lucide-react';
-import { saveProgress, getProgress, getSubtitleDelay, saveSubtitleDelay, getWatchPreference, saveWatchPreference } from '@/lib/storage';
+import { saveProgress, shouldSaveProgress, getProgress, getSubtitleDelay, saveSubtitleDelay, getWatchPreference, saveWatchPreference } from '@/lib/storage';
 import { fetchJson } from '@/lib/http';
 import { isLiveVideo, streamKind, proxyUrl, normalizeSources, createHlsSessionId, LIVE_SOURCE_TIMEOUT, LIVE_START_TIMEOUT, LIVE_STALL_TIMEOUT } from '@/lib/playback';
 import { parseSubtitleText, subtitleTextAt } from '@/lib/subtitles';
@@ -104,6 +104,7 @@ function PlayerSession({
   const loadedIframeUrl = useRef('');
   const iframeNoticeTimerRef = useRef(null);
   const prevEpisodeIdRef = useRef(episode?.id || null);
+  const lastProgressSaveRef = useRef({ key: '', time: Number.NEGATIVE_INFINITY });
 
   const [loading, setLoading] = useState(true);
   const [currentReady, setCurrentReady] = useState(false);
@@ -1144,9 +1145,14 @@ function PlayerSession({
 
     const totalTime = time + (seekOffsetRef.current || 0);
 
-    // Save progress periodically (every 5s)
-    if (!isLive && Math.floor(totalTime) % 5 === 0 && effectiveDuration > 0) {
-      saveProgress(video.id, episode?.id, totalTime, effectiveDuration);
+    if (!isLive && effectiveDuration > 0) {
+      const progressKey = `${video.id}:${episode?.id || ''}`;
+      const lastSave = lastProgressSaveRef.current;
+      const lastSavedTime = lastSave.key === progressKey ? lastSave.time : Number.NEGATIVE_INFINITY;
+      if (shouldSaveProgress(lastSavedTime, totalTime)) {
+        saveProgress(video.id, episode?.id, totalTime, effectiveDuration);
+        lastProgressSaveRef.current = { key: progressKey, time: totalTime };
+      }
     }
 
     // Subtitle matching always uses the absolute movie timeline. A positive

@@ -5,6 +5,11 @@ const KEY_SUBTITLE_SYNC = 'cinebox_subtitle_sync';
 
 const memoryPreferences = new Map();
 
+export function shouldSaveProgress(previousTime, currentTime) {
+  return Number.isFinite(currentTime) &&
+    (!Number.isFinite(previousTime) || Math.abs(currentTime - previousTime) >= 5);
+}
+
 export function getWatchPreference(key) {
   if (typeof window === 'undefined') return null;
   try {

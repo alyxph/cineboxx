@@ -382,7 +382,7 @@ function HomeContent() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
         {/* Sticky Source & Category Selector */}
         {(sources.length > 0 || categories.length > 0) && (
-          <div className="sticky top-16 z-30 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-2.5 space-y-2 bg-[#090a0f]/95 backdrop-blur-md border-b border-white/5">
+          <div className="sticky top-16 z-30 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 py-2.5 space-y-2 bg-[#090a0f]/95 border-b border-white/5">
             {/* Source Selector Bar */}
             {!loadingSources && sources.length > 0 && (
               <HorizontalScrollBar className="gap-2">

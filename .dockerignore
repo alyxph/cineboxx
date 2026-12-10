@@ -6,4 +6,9 @@ README.md
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+/capture.mjs
+/snapgent-extension/
+/test-results/
+/VALIDATION.md
+/OPTIMIZATION_AGENT.md
 

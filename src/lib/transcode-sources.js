@@ -2,15 +2,6 @@ export const sourceResolution = (stream) => Number(stream?.resolution) || Number
 
 export const isHevcSource = (stream) => Boolean(stream && (stream.sourceCodec === 'hevc' || /hevc|h\.?265/i.test(`${stream.name || ''} ${stream.url || ''}`)));
 
-export const getStreamCodec = (stream) => {
-  if (!stream) return 'H.264';
-  if (isHevcSource(stream)) return 'HEVC';
-  if (stream.format === 'iframe') return 'Embed';
-  if (stream.format === 'hls' || stream.url?.includes('.m3u8')) return 'HLS';
-  if (stream.format === 'dash' || stream.url?.includes('.mpd')) return 'DASH';
-  return 'H.264';
-};
-
 // One entry per supplied quality; codec handling belongs to playback.
 export function streamQualities(streams, transcodeAllowed = true) {
   const qualities = new Map();
