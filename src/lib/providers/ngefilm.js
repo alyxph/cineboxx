@@ -10,8 +10,11 @@ const EMBED_PROBE_TIMEOUT_MS = 3500;
 const DEAD_EMBED_TEXT_RE =
   /file\s+(?:not\s+found|was\s+deleted|has\s+been\s+deleted|no\s+longer\s+available|expired)|video\s+(?:not\s+found|removed|deleted|unavailable)|404\s+not\s+found|error\s*404|account\s+suspended/i;
 
+const LIVE_STREAMING_CATEGORY_ID = 'live-streaming';
+
 const CATEGORIES = [
   { id: 'latest', name: 'Terbaru' },
+  { id: LIVE_STREAMING_CATEGORY_ID, name: 'Live Streaming' },
   { id: 'film-indo', name: 'Film Indonesia' },
   { id: 'series-indo', name: 'Series Indonesia' },
   { id: 'tv', name: 'Semua Series' },
@@ -241,6 +244,7 @@ export function parseNgeFilmCards(html, categoryId = '') {
     const poster = pickBestPoster(imgMatch?.[0] || '', baseUrl);
 
     const isSeries = id.startsWith('tv:') || SERIES_CATEGORY_IDS.has(categoryId);
+    const isLiveStreaming = categoryId === LIVE_STREAMING_CATEGORY_ID;
     const scoreMatch = block.match(/class=["'][^"']*gmr-rating-item[^"']*["'][^>]*>[\s\S]*?(\d+(?:\.\d+)?)/i);
     const durMatch = block.match(/class=["'][^"']*gmr-duration-item[^"']*["'][^>]*>[\s\S]*?(\d+\s*min)/i);
     const countryMatch = block.match(/itemprop=["']contentLocation["'][\s\S]*?<a\b[^>]*>([^<]+)<\/a>/i);
@@ -262,7 +266,7 @@ export function parseNgeFilmCards(html, categoryId = '') {
       id,
       title,
       poster,
-      type: isSeries ? 'series' : 'movie',
+      type: isLiveStreaming ? 'live' : isSeries ? 'series' : 'movie',
       modelId: 'NgeFilm21',
     };
     if (scoreMatch) card.score = scoreMatch[1];

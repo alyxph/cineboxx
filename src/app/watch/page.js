@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useEffectEvent, useMemo, useState, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import Navbar from '@/components/Navbar';
 import VideoPlayer from '@/components/VideoPlayer';
 import { buildWatchUrl } from '@/lib/watch';
@@ -11,6 +12,7 @@ import { fetchJson } from '@/lib/http';
 import { nextAvailableChannel } from '@/lib/playback';
 import {
   AlertCircle,
+  ArrowLeft,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -47,11 +49,14 @@ function formatVersionLabel(version) {
   return name || 'Versi';
 }
 
+const ngeFilmHome = '/?server=NgeFilm21';
+
 function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
   const modelId = searchParams.get('model_id') || '';
+  const isNgeFilm = modelId.toLowerCase() === 'ngefilm21';
   const id = searchParams.get('id') || '';
   const episodeId = searchParams.get('episode_id') || '';
   const fallbackEpNum = searchParams.get('ep') || '';
@@ -72,12 +77,13 @@ function WatchContent() {
     (fallbackType === 'live' || fallbackType === 'live_tv') ||
     id.startsWith('bittvd_') ||
     id.startsWith('bittv:');
+  const isTvChannelLive = isLive && modelId === 'CineTv';
 
   const [tvCategories, setTvCategories] = useState([]);
   const [activeTvCatId, setActiveTvCatId] = useState(() => getTvCountryCode(id));
   const [channelResult, setChannelResult] = useState(null);
   const tvChannels = useMemo(() => channelResult?.category === activeTvCatId ? channelResult.channels : [], [channelResult, activeTvCatId]);
-  const loadingTvChannels = isLive && channelResult?.category !== activeTvCatId;
+  const loadingTvChannels = isTvChannelLive && channelResult?.category !== activeTvCatId;
   const [tvError, setTvError] = useState('');
   const [failedChannels, setFailedChannels] = useState(() => new Set());
   const [channelFailure, setChannelFailure] = useState(null);
@@ -102,7 +108,7 @@ function WatchContent() {
   const activeChannelRef = useRef(null);
 
   useEffect(() => {
-    if (!isLive) return;
+    if (!isTvChannelLive) return;
     const controller = new AbortController();
     fetchJson('/api/catalog/categories?model_id=CineTv', { signal: controller.signal })
       .then((json) => {
@@ -114,10 +120,10 @@ function WatchContent() {
         if (!controller.signal.aborted) setTvError('Kategori TV gagal dimuat. Daftar saluran saat ini tetap dapat dicoba.');
       });
     return () => controller.abort();
-  }, [isLive]);
+  }, [isTvChannelLive]);
 
   useEffect(() => {
-    if (!isLive || !activeTvCatId) return;
+    if (!isTvChannelLive || !activeTvCatId) return;
     const controller = new AbortController();
     fetchJson(`/api/catalog/videos?model_id=CineTv&category_id=${encodeURIComponent(activeTvCatId)}&page=1`, { signal: controller.signal })
       .then((json) => {
@@ -133,7 +139,7 @@ function WatchContent() {
         }
       });
     return () => controller.abort();
-  }, [isLive, activeTvCatId]);
+  }, [isTvChannelLive, activeTvCatId]);
 
   const navigateToTvChannel = (channel) => {
     setChannelFailure(null);
@@ -154,7 +160,7 @@ function WatchContent() {
   };
 
   useEffect(() => {
-    if (!isLive || channelFailure?.id !== id || loadingTvChannels) return;
+    if (!isTvChannelLive || channelFailure?.id !== id || loadingTvChannels) return;
     const timer = setTimeout(() => {
       if (!navigator.onLine) {
         setTvNotice('Koneksi internet terputus. Perpindahan otomatis dihentikan.');
@@ -169,7 +175,7 @@ function WatchContent() {
       }
     }, 800);
     return () => clearTimeout(timer);
-  }, [isLive, channelFailure, id, loadingTvChannels, tvChannels, failedChannels, router, tvError]);
+  }, [isTvChannelLive, channelFailure, id, loadingTvChannels, tvChannels, failedChannels, router, tvError]);
 
   const playerVideo = useMemo(
     () => ({
@@ -333,10 +339,19 @@ function WatchContent() {
     if (detail) restoreEdition();
   }, [detail, dubResult]);
 
+  useEffect(() => {
+    if (!isNgeFilm || !window.CloseWatcher || !window.matchMedia('(pointer: coarse)').matches) return;
+    const watcher = new window.CloseWatcher();
+    watcher.onclose = () => router.replace(ngeFilmHome);
+    return () => watcher.destroy();
+  }, [isNgeFilm, router]);
+
   const handleBack = () => {
     if (isBackingRef.current) return;
     isBackingRef.current = true;
-    if (typeof window !== 'undefined' && window.history.length > 1) {
+    if (isNgeFilm) {
+      router.replace(ngeFilmHome);
+    } else if (typeof window !== 'undefined' && window.history.length > 1) {
       router.back();
     } else {
       router.push(modelId ? `/?server=${encodeURIComponent(modelId)}` : '/');
@@ -355,7 +370,7 @@ function WatchContent() {
       detail?.type === 'series' ||
       detail?.type === 'short_drama'
     );
-  const hasSidebar = seasons.length > 0 || versions.length > 1 || isLive;
+  const hasSidebar = seasons.length > 0 || versions.length > 1 || isTvChannelLive;
 
   const title = detail?.title || fallbackTitle;
   const synopsis = detail?.synopsis || detail?.description || '';
@@ -393,7 +408,7 @@ function WatchContent() {
 
   // Auto-scroll active TV channel to top of sidebar list
   useEffect(() => {
-    if (!isLive || !id || !channelListRef.current) return;
+    if (!isTvChannelLive || !id || !channelListRef.current) return;
     const scrollActiveIntoTop = () => {
       const container = channelListRef.current;
       const target = activeChannelRef.current;
@@ -413,7 +428,7 @@ function WatchContent() {
       cancelAnimationFrame(rafId);
       clearTimeout(timer);
     };
-  }, [isLive, id, activeTvCatId, tvChannels.length]);
+  }, [isTvChannelLive, id, activeTvCatId, tvChannels.length]);
 
   if (!modelId || !id || isBlockedContent) {
     return (
@@ -451,6 +466,12 @@ function WatchContent() {
           {/* LEFT COLUMN: Main Video Player & Video Details (~70% width on Desktop) */}
           <div className={`${hasSidebar ? 'w-full lg:w-[70%] xl:w-[72%] min-w-0 space-y-4' : 'w-full space-y-4'}`}>
             
+            {isNgeFilm && (
+              <Link href={ngeFilmHome} replace className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-gray-200 hover:bg-white/10 focus-visible:outline-white">
+                <ArrowLeft size={18} aria-hidden="true" />
+                Kembali ke beranda NgeFilm
+              </Link>
+            )}
             {/* Main Video Player */}
             <div className="rounded-xl overflow-hidden border border-white/5 bg-black w-full">
               {loadingDetail && !episodeId && (fallbackType !== 'movie' || modelId.toLowerCase() === 'pinedrama') ? <div role="status" className="aspect-video w-full flex items-center justify-center text-sm text-gray-300">Memuat informasi video...</div> : <VideoPlayer
@@ -463,7 +484,7 @@ function WatchContent() {
                 episode={displayEpisode}
                 seasonName={displayEpisode?.seasonName || null}
                 onClose={handleBack}
-                onUnavailable={isLive ? handleChannelUnavailable : null}
+                onUnavailable={isTvChannelLive ? handleChannelUnavailable : null}
                 onPlaybackState={(status) => {
                   setPlaybackState({ id, status });
                   if (status === 'playing' || status === 'loading') {
@@ -482,7 +503,7 @@ function WatchContent() {
               />}
             </div>
 
-            {isLive && tvNotice && <div role="status" aria-live="polite" className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{tvNotice}</div>}
+            {isTvChannelLive && tvNotice && <div role="status" aria-live="polite" className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">{tvNotice}</div>}
 
             {/* Video / Episode Title right below player */}
             <div className="space-y-1.5 pt-1">
@@ -613,7 +634,7 @@ function WatchContent() {
           {hasSidebar && (
             <div className="w-full lg:w-[30%] xl:w-[28%] shrink-0 flex flex-col space-y-3 lg:sticky lg:top-20">
               
-              {isLive ? (
+              {isTvChannelLive ? (
                 /* LIVE TV CHANNELS SIDEBAR */
                 <>
                   <div className="space-y-2.5">

@@ -228,6 +228,51 @@ test('a loaded external player is not falsely reported as unresponsive', async (
 test.describe('NgeFilm touch playback', () => {
   test.use({ hasTouch: true });
 
+  test('RCTI+ embeds load without a referrer that triggers their 404 page', async ({ page }) => {
+    await mockApi(page, () => ({ success: true, data: { streams: [
+      { format: 'iframe', url: 'https://embed.rctiplus.com/live/gtv/inewsid' },
+    ] } }));
+    await page.route('https://embed.rctiplus.com/live/gtv/inewsid', (route) => {
+      const blocked = Boolean(route.request().headers().referer);
+      return route.fulfill({
+        status: blocked ? 404 : 200,
+        contentType: 'text/html',
+        body: blocked ? '<h1>404</h1>' : '<p>GTV player loaded</p>',
+      });
+    });
+    await page.goto('/watch?model_id=NgeFilm21&id=gtv&type=live');
+    await expect(page.frameLocator('iframe').getByText('GTV player loaded')).toBeVisible();
+  });
+
+  for (const action of ['device close', 'home link']) {
+    test(`${action} returns to NgeFilm after the embed adds history`, async ({ page }) => {
+      if (action === 'home link') await page.addInitScript(() => { delete window.CloseWatcher; });
+      await mockApi(page, () => ({ success: true, data: { streams: [
+        { format: 'iframe', url: 'https://media.example/embed/movie' },
+      ] } }));
+      await page.route('**/api/catalog/sources', (route) => route.fulfill({
+        json: { success: true, data: [{ id: 'NgeFilm21', name: 'NgeFilm21' }] },
+      }));
+      await page.route('https://media.example/embed/movie', (route) => route.fulfill({
+        contentType: 'text/html',
+        body: '<button onclick="history.pushState(null,\'\',\'#play\'); this.textContent=\'Playing\'">Play</button>',
+      }));
+      await page.goto('/watch?model_id=NgeFilm21&id=movie&type=movie');
+      const play = page.frameLocator('iframe').getByRole('button');
+      await play.tap();
+      await expect(play).toHaveText('Playing');
+      const link = page.getByRole('link', { name: 'Kembali ke beranda NgeFilm' });
+      if (action === 'device close') {
+        await link.focus();
+        await page.keyboard.press('Escape');
+      } else {
+        await link.tap();
+      }
+      await expect(page).toHaveURL(/\/\?server=NgeFilm21(?:&|$)/);
+      await expect(page.locator('iframe')).toHaveCount(0);
+    });
+  }
+
   test('tapping play blocks popups and redirects on both servers', async ({ page, context }) => {
     const streams = [1, 2].map((n) => ({
       format: 'iframe', url: `https://media.example/embed/${n}`, name: `Server ${n}`,

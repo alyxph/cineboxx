@@ -1408,6 +1408,7 @@ function PlayerSession({
           key={`${selectedStream.url}:${iframeRetryKey}`}
           title="Pemutar video eksternal"
           src={selectedStream.url}
+          referrerPolicy={isNgeFilm && /^https:\/\/embed\.rctiplus\.com\//i.test(selectedStream.url) ? 'no-referrer' : undefined}
           className="w-full h-full border-0 z-0 bg-black"
           sandbox={isNgeFilm ? 'allow-scripts allow-same-origin' : undefined}
           allow={isNgeFilm

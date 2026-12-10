@@ -248,7 +248,8 @@ function HomeContent() {
         const urlServer = params.get('server');
         const urlCat = params.get('cat');
 
-        const targetSource = json.data.find((s) => s.id === urlServer) || json.data[0];
+        const defaultSource = json.data.find((s) => s.id === 'NgeFilm21') || json.data[0];
+        const targetSource = json.data.find((s) => s.id === urlServer) || defaultSource;
 
         const targetSourceId = targetSource.id;
         setActiveSourceId(targetSourceId);

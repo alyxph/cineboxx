@@ -212,6 +212,30 @@ test('NgeFilm21 routes categories, newest-first film-indo, movie/series details,
         { status: 200 }
       );
     }
+    if (u.pathname === '/Genre/live-streaming/') {
+      return new Response(
+        `
+          <article><img src="https://new39.ngefilm.site/wp-content/uploads/2025/02/rcti.jpg"><h2 class="entry-title"><a href="https://new39.ngefilm.site/rcti/">RCTI</a></h2></article>
+          <article><img src="https://new39.ngefilm.site/wp-content/uploads/2025/02/sctv.jpg"><h2 class="entry-title"><a href="https://new39.ngefilm.site/sctv/">SCTV</a></h2></article>
+        `,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === '/rcti/') {
+      return new Response(
+        `
+          <html>
+            <body>
+              <h1>RCTI</h1>
+              <div class="gmr-embed-responsive">
+                <iframe src="https://embed.rctiplus.com/live/rcti/inewsid" allowfullscreen></iframe>
+              </div>
+            </body>
+          </html>
+        `,
+        { status: 200 }
+      );
+    }
     if (u.pathname === '/jumbo-2025/' && u.searchParams.get('player') === '2') {
       return new Response(moviePage2, { status: 200 });
     }
@@ -239,6 +263,7 @@ test('NgeFilm21 routes categories, newest-first film-indo, movie/series details,
   try {
     const categories = await getCategories('NgeFilm21');
     assert.ok(categories.some((c) => c.id === 'latest'));
+    assert.ok(categories.some((c) => c.id === 'live-streaming' && c.name === 'Live Streaming'));
     assert.ok(categories.some((c) => c.id === 'film-indo' && c.name === 'Film Indonesia'));
     assert.ok(categories.some((c) => c.id === 'series-indo' && c.name === 'Series Indonesia'));
     assert.ok(categories.some((c) => c.id === 'drakor'));
@@ -249,6 +274,21 @@ test('NgeFilm21 routes categories, newest-first film-indo, movie/series details,
       ['secrets-2026', 'jumbo-2025', 'film-2020']
     );
     assert.equal(indoRes.hasMore, true);
+
+    const liveRes = await getVideos({ modelId: 'NgeFilm21', categoryId: 'live-streaming', page: 1 });
+    assert.deepEqual(
+      liveRes.videos.map((v) => [v.id, v.title, v.type]),
+      [
+        ['rcti', 'RCTI', 'live'],
+        ['sctv', 'SCTV', 'live'],
+      ]
+    );
+
+    const liveSource = await getMovieSource('NgeFilm21', 'rcti');
+    assert.deepEqual(
+      liveSource.streams.map((s) => [s.name, s.format, s.url]),
+      [['Server 1 (embed.rctiplus.com)', 'iframe', 'https://embed.rctiplus.com/live/rcti/inewsid']]
+    );
 
     const movieDetail = await getMovieDetail('NgeFilm21', 'jumbo-2025');
     assert.equal(movieDetail.title, 'Jumbo (2025)');
