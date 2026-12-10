@@ -647,6 +647,8 @@ export async function searchDubbIndo(query, page = 1) {
       setCached(cacheKey, result, 180);
     } else if (rawVideos.length > 0) {
       setCached(cacheKey, result, 60);
+    } else {
+      setCached(cacheKey, result, 45);
     }
     return result;
   });

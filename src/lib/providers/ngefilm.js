@@ -736,9 +736,7 @@ export async function searchNgeFilm(query, page = 1) {
 
     const videos = parseNgeFilmCards(res.text);
     const result = { videos, currentPage: safePage };
-    if (videos.length > 0) {
-      setCached(cacheKey, result, 180);
-    }
+    setCached(cacheKey, result, videos.length > 0 ? 180 : 45);
     return result;
   });
 }

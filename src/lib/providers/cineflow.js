@@ -847,6 +847,9 @@ export async function searchCineflow(query, page = 1) {
 
     if (filteredVideos.length > 0) {
       setCached(cacheKey, result, 180); // Cache for 3 minutes
+    } else {
+      // Loose upstream searches with no useful matches are still expensive to repeat.
+      setCached(cacheKey, result, 45);
     }
 
     return result;

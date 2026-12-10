@@ -747,9 +747,7 @@ export async function searchPineDrama(query, page = 1) {
     }
 
     const result = { videos, currentPage: safePage };
-    if (videos.length > 0) {
-      setCached(cacheKey, result, 180);
-    }
+    setCached(cacheKey, result, videos.length > 0 ? 180 : 45);
     return result;
   });
 }
