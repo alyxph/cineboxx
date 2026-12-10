@@ -66,6 +66,7 @@ function WatchContent() {
 
   const modelId = searchParams.get('model_id') || '';
   const isNgeFilm = modelId.toLowerCase() === 'ngefilm21';
+  const sourceHome = modelId ? `/?server=${encodeURIComponent(modelId)}` : '/';
   const id = searchParams.get('id') || '';
   const episodeId = searchParams.get('episode_id') || '';
   const fallbackEpNum = searchParams.get('ep') || '';
@@ -475,12 +476,10 @@ function WatchContent() {
           {/* LEFT COLUMN: Main Video Player & Video Details (~70% width on Desktop) */}
           <div className={`${hasSidebar ? 'w-full lg:w-[70%] xl:w-[72%] min-w-0 space-y-4' : 'w-full space-y-4'}`}>
             
-            {isNgeFilm && (
-              <Link href={ngeFilmHome} replace className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-gray-200 hover:bg-white/10 focus-visible:outline-white">
-                <ArrowLeft size={18} aria-hidden="true" />
-                Kembali ke beranda NgeFilm
-              </Link>
-            )}
+            <Link href={sourceHome} replace className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-gray-200 hover:bg-white/10 focus-visible:outline-white">
+              <ArrowLeft size={18} aria-hidden="true" />
+              Kembali ke beranda
+            </Link>
             {/* Main Video Player */}
             <div className="rounded-xl overflow-hidden border border-white/5 bg-black w-full">
               {loadingDetail && !episodeId && (fallbackType !== 'movie' || modelId.toLowerCase() === 'pinedrama') ? <div role="status" className="aspect-video w-full flex items-center justify-center text-sm text-gray-300">Memuat informasi video...</div> : <VideoPlayer

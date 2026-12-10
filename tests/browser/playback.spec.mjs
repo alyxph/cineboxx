@@ -261,7 +261,7 @@ test.describe('NgeFilm touch playback', () => {
       const play = page.frameLocator('iframe').getByRole('button');
       await play.tap();
       await expect(play).toHaveText('Playing');
-      const link = page.getByRole('link', { name: 'Kembali ke beranda NgeFilm' });
+      const link = page.getByRole('link', { name: 'Kembali ke beranda' });
       if (action === 'device close') {
         await link.focus();
         await page.keyboard.press('Escape');
@@ -309,6 +309,13 @@ test.describe('NgeFilm touch playback', () => {
       expect(context.pages()).toHaveLength(1);
     }
   });
+});
+
+test('home link returns to the current source', async ({ page }) => {
+  await mockApi(page, () => playable);
+  await page.goto('/watch?model_id=PineDrama&id=movie&type=movie');
+  const link = page.getByRole('link', { name: 'Kembali ke beranda' });
+  await expect(link).toHaveAttribute('href', '/?server=PineDrama');
 });
 
 test('subtitle sync can be delayed and remains saved for the movie', async ({ page }) => {

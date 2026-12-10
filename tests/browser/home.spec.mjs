@@ -25,12 +25,19 @@ async function mockCatalog(page, handler = () => undefined) {
   });
 }
 
-test('opening the homepage defaults to NgeFilm even when the URL has a previous server selection', async ({ page }) => {
+test('opening the homepage without a server selection defaults to NgeFilm', async ({ page }) => {
   await mockCatalog(page);
-  await page.goto('/?server=PineDrama');
+  await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NgeFilm21 latest 1 film 0', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'NgeFilm21', exact: true })).toBeDisabled();
   await expect(page).toHaveURL(/server=NgeFilm21/);
+});
+
+test('a source-specific homepage URL opens that source', async ({ page }) => {
+  await mockCatalog(page);
+  await page.goto('/?server=PineDrama');
+  await expect(page.getByRole('heading', { name: 'PineDrama latest 1 film 0', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'PineDrama', exact: true })).toBeDisabled();
 });
 
 test('switching servers and categories replaces cards and resets pagination', async ({ page }) => {
