@@ -129,9 +129,22 @@ function absUrl(raw) {
   }
 }
 
+function parseEpisodeTitle(title, seriesCategory = false) {
+  const explicit = /\b(?:(?:season|musim|s)\s*(\d{1,2})\s*(?:\(\d{4}\)\s*)?[-:–]?\s*)?(?:episodes?\.?\s*|eps?\.?\s*|e)(\d{1,4}[ab]?)(?:\s*[-–&]\s*(\d{1,4}[ab]?))?\b/i;
+  const numbered = /\b(?:season|musim)\s*(\d{1,2})\s*[-–]\s*(\d{1,4})\b/i;
+  const marker = title.match(explicit) || title.match(numbered);
+  const match = marker || (seriesCategory && title.match(/\s[-–]\s+(\d{1,3})\s*$/));
+  if (!match) return null;
+  const name = title.slice(0, match.index).replace(/[\s:|(\[–-]+$/u, '').trim();
+  if (!name) return null;
+  const start = (marker ? marker[2] : match[1]).replace(/^0+(?=\d)/, '').toLowerCase();
+  const end = match[3]?.replace(/^0+(?=\d)/, '').toLowerCase();
+  return { name, season: Number(marker?.[1] || 1), num: parseInt(start, 10), label: end ? start + '–' + end : start };
+}
+
 function isSeriesEntry(title, categoryId = '') {
   if (categoryId === '3' || categoryId === '5') return true;
-  return /\b(?:ep(?:isode|s)?\.?\s*\d+|s\d{1,2}\s*e\d{1,2}|e\d{1,3}\s*[-–]\s*\d{1,3}|season\s*\d+)\b/i.test(String(title || ''));
+  return Boolean(parseEpisodeTitle(title)) || /\bseason\s*\d+\b/i.test(title);
 }
 
 export function isDubbIndoDubTag(title) {
@@ -359,8 +372,9 @@ export function parseDubbIndoWatchPage(html, id) {
   return { detail, source, requiresSubscription };
 }
 
-async function fetchText(url) {
+async function fetchText(url, options = {}) {
   const res = await fetch(url, {
+    ...options,
     headers: {
       'User-Agent': BROWSER_UA,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -390,7 +404,7 @@ function buildListingUrl(categoryId, page) {
 
 async function filterPlayableDubbIndoVideos(videos, concurrency = 8) {
   if (!Array.isArray(videos) || videos.length === 0) return [];
-  const keep = new Array(videos.length).fill(false);
+  const playable = new Array(videos.length);
   let cursor = 0;
 
   const worker = async () => {
@@ -401,7 +415,15 @@ async function filterPlayableDubbIndoVideos(videos, concurrency = 8) {
       try {
         const parsed = await fetchDubbIndoWatchPage(video.id);
         if (!parsed.requiresSubscription && parsed.source?.streams?.length > 0) {
-          keep[idx] = true;
+          const genres = parsed.detail.genres;
+          const category = genres.includes('Anime Series') ? '5' : genres.includes('TV Series') ? '3' : '';
+          const episode = parseEpisodeTitle(video.title, Boolean(category));
+          playable[idx] = episode ? {
+            ...video,
+            episode,
+            typeLabel: category === '5' ? 'Anime' : category === '3' ? 'Serial TV' : 'Serial',
+            seriesId: `series:${category}:${episode.name.toLowerCase()}`,
+          } : video;
         }
       } catch {
         // Skip unreachable or removed cards without failing the whole page
@@ -411,7 +433,20 @@ async function filterPlayableDubbIndoVideos(videos, concurrency = 8) {
 
   const workerCount = Math.min(Math.max(1, concurrency), videos.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return videos.filter((_, idx) => keep[idx]);
+  return playable.filter(Boolean);
+}
+
+function groupSeriesCards(videos) {
+  const cards = new Map();
+  for (const video of videos) {
+    const id = video.seriesId || video.id;
+    if (cards.has(id)) continue;
+    cards.set(id, video.episode ? {
+      id, title: video.episode.name, poster: video.poster, modelId: 'DubbIndo', type: 'series',
+      typeLabel: video.typeLabel,
+    } : video);
+  }
+  return [...cards.values()];
 }
 
 export async function getDubbIndoVideos({ categoryId = 'latest', page = 1 } = {}) {
@@ -452,7 +487,7 @@ export async function getDubbIndoVideos({ categoryId = 'latest', page = 1 } = {}
               };
             })
           )
-        : playable;
+        : groupSeriesCards(playable);
 
     const result = {
       videos,
@@ -490,12 +525,69 @@ async function fetchDubbIndoWatchPage(id) {
 }
 
 export async function getDubbIndoDetail(id) {
+  if (id.startsWith('series:')) return getSeriesDetail(id);
   const { detail } = await fetchDubbIndoWatchPage(id);
   return detail;
 }
 
-export async function getDubbIndoSource(id) {
-  const { source, requiresSubscription } = await fetchDubbIndoWatchPage(id);
+async function getSeriesDetail(id) {
+  const key = `detail:${id}`;
+  return dedupe(key, async () => {
+    const match = id.match(/^series:([35]?):(.+)$/u);
+    if (!match) throw new Error('ID serial DubbIndo tidak valid.');
+    const [, category, name] = match;
+    const uploads = [];
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const res = await fetchSearchPage(name, page, category);
+      const cards = parseDubbIndoCards(res.text, category);
+      const fresh = cards.filter((card) => !seen.has(card.id));
+      for (const card of fresh) {
+        seen.add(card.id);
+        if (parseEpisodeTitle(card.title, Boolean(category))?.name.toLowerCase() === name) {
+          uploads.push(card);
+        }
+      }
+      if (!fresh.length || !hasNextSearchPage(res.text, page, cards.length)) break;
+    }
+    const playable = await filterPlayableDubbIndoVideos(uploads);
+    const episodes = playable.filter((video) => video.seriesId === id).sort((a, b) =>
+      a.episode.season - b.episode.season || a.episode.num - b.episode.num ||
+      a.episode.label.localeCompare(b.episode.label));
+    if (!episodes.length) throw new Error('Episode serial DubbIndo tidak tersedia.');
+    const seasons = new Map();
+    for (const video of episodes) {
+      const { season, label, num } = video.episode;
+      if (!seasons.has(season)) seasons.set(season, new Map());
+      const items = seasons.get(season);
+      if (!items.has(label)) items.set(label, {
+        id: video.id, num, title: `Episode ${label}`, thumbnail: video.poster,
+      });
+    }
+    const first = episodes[0];
+    const { detail } = await fetchDubbIndoWatchPage(first.id);
+    const result = {
+      ...detail, id, title: first.episode.name, type: 'series', playId: first.id,
+      versions: detail.versions.map((version) => ({ ...version, id })),
+      seasons: [...seasons].map(([num, items]) => ({
+        id: String(num), num, name: `Season ${num}`, episodes: [...items.values()],
+      })),
+    };
+    setCached(key, result, 300);
+    return result;
+  });
+}
+
+export async function getDubbIndoSource(id, episodeId = '') {
+  let uploadId = id;
+  if (id.startsWith('series:')) {
+    const detail = await getSeriesDetail(id);
+    uploadId = episodeId || detail.playId;
+    if (!detail.seasons.some((season) => season.episodes.some((episode) => episode.id === uploadId))) {
+      throw new Error('Episode tidak ditemukan dalam serial DubbIndo ini.');
+    }
+  }
+  const { source, requiresSubscription } = await fetchDubbIndoWatchPage(uploadId);
   if (requiresSubscription) {
     throw new Error('Video ini memerlukan langganan di DubbIndo.');
   }
@@ -503,6 +595,19 @@ export async function getDubbIndoSource(id) {
     throw new Error('Sumber video DubbIndo tidak tersedia.');
   }
   return source;
+}
+
+async function fetchSearchPage(query, page, category = '') {
+  const url = `${BASE_URL}/search?keyword=${encodeURIComponent(query)}&page_id=${page}`;
+  const res = await fetchText(url, category ? {
+    method: 'POST', body: new URLSearchParams({ 'category[]': category }),
+  } : {});
+  if (!res.ok) throw new Error(`Pencarian DubbIndo gagal (HTTP ${res.status}).`);
+  return res;
+}
+
+function hasNextSearchPage(html, page, count) {
+  return count >= 20 || html.includes(`GoToPage(${page + 1})`) || html.includes(`page_id=${page + 1}`);
 }
 
 export async function searchDubbIndo(query, page = 1) {
@@ -515,13 +620,28 @@ export async function searchDubbIndo(query, page = 1) {
   const cacheKey = `search:${cleanQuery.toLowerCase()}:${safePage}`;
 
   return dedupe(cacheKey, async () => {
-    const url = `${BASE_URL}/search?keyword=${encodeURIComponent(cleanQuery)}&page_id=${safePage}`;
-    const res = await fetchText(url);
-    if (!res.ok) {
-      throw new Error(`Pencarian DubbIndo gagal (HTTP ${res.status}).`);
-    }
+    const res = await fetchSearchPage(cleanQuery, safePage);
     const rawVideos = parseDubbIndoCards(res.text);
-    const videos = await filterPlayableDubbIndoVideos(rawVideos.slice(0, 24));
+    const candidates = new Map(rawVideos.map((video) => [video.id, video]));
+    // A full page can contain only episodes of one adaptation.
+    if (hasNextSearchPage(res.text, safePage, rawVideos.length)) {
+      const terms = cleanQuery.toLowerCase().split(/\s+/);
+      const categories = ['3', '5'];
+      const pages = await Promise.allSettled(categories.map(async (category) => {
+        const page = await fetchSearchPage(cleanQuery, safePage, category);
+        return parseDubbIndoCards(page.text, category);
+      }));
+      for (const page of pages) {
+        if (page.status !== 'fulfilled') continue;
+        for (const video of page.value) {
+          const title = video.title.toLowerCase();
+          if (!candidates.has(video.id) && terms.every((term) => title.includes(term))) {
+            candidates.set(video.id, video);
+          }
+        }
+      }
+    }
+    const videos = groupSeriesCards(await filterPlayableDubbIndoVideos([...candidates.values()]));
     const result = { videos, currentPage: safePage };
     if (videos.length > 0) {
       setCached(cacheKey, result, 180);

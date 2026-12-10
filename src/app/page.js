@@ -7,6 +7,7 @@ import MovieCard from '@/components/MovieCard';
 import { Film, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, AlertCircle, Loader2 } from 'lucide-react';
 
 function getVideoGroupKey(video) {
+  if (video?.modelId === 'DubbIndo' && video.id?.startsWith('series:')) return video.id;
   const title = String(video?.canonicalTitle || video?.title || '').trim().toLowerCase();
   return `${title}|${video?.type || ''}`;
 }

@@ -6,12 +6,90 @@ import {
   parseDubbIndoCards,
   parseDubbIndoWatchPage,
   parseIsoVideoDuration,
+  searchDubbIndo,
 } from '../src/lib/providers/dubbindo.js';
 
 function resetDubbIndoCaches() {
   globalThis.__dubbindoState?.cache?.clear();
   globalThis.__dubbindoState?.inFlight?.clear();
 }
+
+test('DubbIndo groups series across pages and resolves the selected upload by season', async (t) => {
+  resetDubbIndoCaches();
+  t.after(resetDubbIndoCaches);
+  const titles = {
+    ep13: 'Girl from Nowhere S01E13 Sahabat Sejati Bagian 2 (2018)',
+    ep2: 'Girl From Nowhere S01E02 Permintaan Maaf (2018)',
+    ep1: 'Girl From Nowhere S01E01 Kebenaran Pahit (2018)',
+    copy: 'Girl From Nowhere S01E02 Permintaan Maaf (2018)',
+    locked: 'Girl From Nowhere S01E04 Kaya Raya (2018)',
+    season2: 'Girl From Nowhere Season 2 - Episode 01',
+    reset: 'Girl From Nowhere The Reset E01 2026 1080p',
+    film: 'Jumanji 2 (2019)',
+  };
+  const cards = (ids) => ids.map((id) =>
+    `<div class="video-thumb"><a href="/watch/${id}.html"><img alt="${titles[id]}"></a></div>`
+  ).join('');
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname, searchParams } = new URL(url);
+    const secondPage = searchParams.get('page_id') === '2';
+    if (pathname === '/videos/latest') return new Response(cards(secondPage ? ['ep1'] : ['ep13', 'ep2', 'reset', 'film']));
+    if (pathname === '/search') {
+      if (options.body?.get('category[]') === '5') return new Response('');
+      return new Response(secondPage ? cards(['ep1', 'season2', 'copy', 'locked']) :
+        cards(['ep13', 'ep2', 'reset']) + '<a onclick="GoToPage(2)">Next</a>');
+    }
+    const id = pathname.slice('/watch/'.length, -'.html'.length);
+    assert.ok(titles[id], url);
+    const player = id === 'locked' ? 'Please subscribe to watch this video.' :
+      `<video><source src="https://stream.dubbindo.site/${id}.mp4"></video>`;
+    return new Response(`<title>${titles[id]}</title><div class="player-video">${player}</div>
+      <a href="/videos/category/3">TV Series</a><div class="watch-video-description"></div>`);
+  });
+
+  const { videos } = await getVideos({ modelId: 'DubbIndo' });
+  assert.deepEqual(videos.map((v) => v.title), ['Girl from Nowhere', 'Girl From Nowhere The Reset', 'Jumanji 2 (2019)']);
+  const id = videos[0].id;
+  assert.equal((await getVideos({ modelId: 'DubbIndo', page: 2 })).videos[0].id, id);
+  assert.deepEqual((await searchDubbIndo('Girl from Nowhere')).videos.map((v) => v.id), [id, videos[1].id]);
+  resetDubbIndoCaches(); // A shared series link must also work on a fresh server.
+  const detail = await getMovieDetail('DubbIndo', id);
+  assert.deepEqual(detail.seasons.map((s) => [s.name, s.episodes.map((ep) => ep.num)]),
+    [['Season 1', [1, 2, 13]], ['Season 2', [1]]]);
+  assert.equal(detail.playId, 'ep1.html');
+  for (const [episode, expected] of [['', 'ep1'], ['ep13.html', 'ep13'], ['season2.html', 'season2']]) {
+    const source = await getMovieSource('DubbIndo', id, episode);
+    assert.equal(source.streams[0].url, `https://stream.dubbindo.site/${expected}.mp4`);
+  }
+  await assert.rejects(getMovieSource('DubbIndo', id, 'reset.html'), /Episode tidak ditemukan/);
+  assert.equal((await getMovieSource('DubbIndo', 'ep13.html')).streams[0].url, 'https://stream.dubbindo.site/ep13.mp4');
+});
+
+test('DubbIndo search finds the homepage TV adaptation when anime episodes fill the first page', async (t) => {
+  resetDubbIndoCaches();
+  t.after(resetDubbIndoCaches);
+  const card = (id, title) => `<div class="video-thumb"><a href="/watch/${id}"><img src="/${id}.jpg" alt="${title}"></a></div>`;
+  const tv = card('tv1', 'ONE PIECE - Episode 01 (Dubbing Indonesia)');
+  const anime = Array.from({ length: 20 }, (_, i) => card(`anime${i}`, `One Piece Episode ${i + 1} Dubbing Indonesia`)).join('');
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/videos/category/3') return new Response(tv);
+    if (pathname === '/search') {
+      if (options.body?.get('category[]') === '3') return new Response(tv + card('other', 'Other Show Episode 1'));
+      if (options.body?.get('category[]') === '5') return new Response('Unavailable', { status: 503 });
+      return new Response(anime);
+    }
+    const category = pathname.includes('anime') ? 'Anime Series' : 'TV Series';
+    return new Response(`<video><source src="/media.mp4"></video>
+      <a href="/videos/category/3">${category}</a><div class="watch-video-description"></div>`);
+  });
+  const { videos } = await searchDubbIndo('ONE PIECE');
+  assert.deepEqual(videos.map((v) => [v.id, v.typeLabel]), [
+    ['series:5:one piece', 'Anime'], ['series:3:one piece', 'Serial TV'],
+  ]);
+  const home = await getVideos({ modelId: 'DubbIndo', categoryId: '3' });
+  assert.deepEqual(videos[1], home.videos[0]);
+});
 
 test('DubbIndo appears in catalog sources and parses cards, entities, and ISO duration cleanly', async () => {
   const originalEnabled = process.env.CINEFLOW_ENABLED;

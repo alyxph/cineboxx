@@ -54,7 +54,7 @@ export default function MovieCard({ video }) {
                 : 'bg-black/75 text-white/90'
             }`}
           >
-            {isLive ? 'Live TV' : isSeries ? 'Serial' : 'Film'}
+            {isLive ? 'Live TV' : isSeries ? (video.typeLabel || 'Serial') : 'Film'}
           </span>
         </div>
       </div>

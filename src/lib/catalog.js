@@ -19,14 +19,14 @@ const NGEFILM_SOURCE = { id: 'NgeFilm21', name: 'NgeFilm21', contentType: 'movie
 export async function getSources() {
   const sources = cineflowEnabled() ? await (await cineflow()).getSources() : [];
   const extra = [];
-  if (pinedramaEnabled() && !sources.some((s) => isPineDrama(s?.id))) {
-    extra.push(PINEDRAMA_SOURCE);
+  if (ngefilmEnabled() && !sources.some((s) => isNgeFilm(s?.id))) {
+    extra.push(NGEFILM_SOURCE);
   }
   if (dubbindoEnabled() && !sources.some((s) => isDubbIndo(s?.id))) {
     extra.push(DUBBINDO_SOURCE);
   }
-  if (ngefilmEnabled() && !sources.some((s) => isNgeFilm(s?.id))) {
-    extra.push(NGEFILM_SOURCE);
+  if (pinedramaEnabled() && !sources.some((s) => isPineDrama(s?.id))) {
+    extra.push(PINEDRAMA_SOURCE);
   }
   return extra.length > 0 ? [...sources, ...extra] : sources;
 }
@@ -54,7 +54,7 @@ export async function getMovieDetail(modelId, id) {
 
 export async function getMovieSource(modelId, id, episodeId) {
   if (isPineDrama(modelId)) return (await pinedrama()).getPineDramaSource(id, episodeId);
-  if (isDubbIndo(modelId)) return (await dubbindo()).getDubbIndoSource(id);
+  if (isDubbIndo(modelId)) return (await dubbindo()).getDubbIndoSource(id, episodeId);
   if (isNgeFilm(modelId)) return (await ngefilm()).getNgeFilmSource(id, episodeId);
   return (await cineflow()).getMovieSource(modelId, id, episodeId);
 }
