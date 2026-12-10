@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { memo, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Play } from 'lucide-react';
 import { buildWatchUrl } from '@/lib/watch';
 
-export default function MovieCard({ video }) {
+function MovieCard({ video }) {
   const router = useRouter();
   const [imgError, setImgError] = useState(false);
   const isNavigatingRef = useRef(false);
@@ -77,3 +77,5 @@ export default function MovieCard({ video }) {
     </div>
   );
 }
+
+export default memo(MovieCard);
