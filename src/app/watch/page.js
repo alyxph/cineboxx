@@ -217,7 +217,7 @@ function WatchContent() {
   const sidebarVersions = subtitleVersions || versions;
 
   useEffect(() => {
-    if (!detail || modelId.toLowerCase() !== 'pinedrama') return;
+    if (modelId.toLowerCase() !== 'pinedrama') return;
     const controller = new AbortController();
     const params = new URLSearchParams({ model_id: modelId, id, view: 'audio' });
     fetchJson(`/api/catalog/detail?${params}`, { signal: controller.signal })
@@ -225,7 +225,7 @@ function WatchContent() {
         if (!controller.signal.aborted && Array.isArray(data)) setDubResult({ key: detailKey, versions: data });
       }).catch(() => {});
     return () => controller.abort();
-  }, [detail, detailKey, id, modelId]);
+  }, [detailKey, id, modelId]);
 
   const allEpisodes = useMemo(
     () =>
