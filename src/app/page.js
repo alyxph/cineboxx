@@ -254,11 +254,9 @@ function HomeContent() {
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search)
             : new URLSearchParams();
-        const urlServer = params.get('server');
         const urlCat = params.get('cat');
 
-        const defaultSource = json.data.find((s) => s.id === 'NgeFilm21') || json.data[0];
-        const targetSource = json.data.find((s) => s.id === urlServer) || defaultSource;
+        const targetSource = json.data.find((s) => String(s.id).toLowerCase() === 'ngefilm21') || json.data[0];
 
         const targetSourceId = targetSource.id;
         setActiveSourceId(targetSourceId);

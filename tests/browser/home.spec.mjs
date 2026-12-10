@@ -25,6 +25,14 @@ async function mockCatalog(page, handler = () => undefined) {
   });
 }
 
+test('opening the homepage defaults to NgeFilm even when the URL has a previous server selection', async ({ page }) => {
+  await mockCatalog(page);
+  await page.goto('/?server=PineDrama');
+  await expect(page.getByRole('heading', { name: 'NgeFilm21 latest 1 film 0', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'NgeFilm21', exact: true })).toBeDisabled();
+  await expect(page).toHaveURL(/server=NgeFilm21/);
+});
+
 test('switching servers and categories replaces cards and resets pagination', async ({ page }) => {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
