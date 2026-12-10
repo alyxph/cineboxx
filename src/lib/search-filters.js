@@ -8,6 +8,27 @@ export const SEARCH_CATEGORY_FILTERS = [
 const INDONESIAN_FILM_KEYWORDS_RE =
   /\b(?:hantu|pocong|kuntilanak|pesugihan|pamali|tumbal|setan|setannya|iblis|siksa|kkn|warkop|dilan|pengabdi|keramat|saranjana|sujud|almarhum|mertua|tanah|sekawan|pengantin|ratu\s+kidul|mayit|sengkolo|khanzab|sumala|ivanna|danur|sewu\s+dino|agak\s+laen|gundala|habibie|jahanam|menjemput|kandungan|jakarta|bandung|jogja|surga|neraka|berdosa|kumenangis|lukisan|pencabut\s+nyawa|jeruk\s+purut|serangan\s+balik|ikatan\s+darah|cowok\s+jagoan)\b/i;
 
+export function normalizeSearchText(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]s\b/gi, '')
+    .replace(/['’]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isSearchTitleRelevant(title, query) {
+  const queryText = normalizeSearchText(query);
+  if (!queryText) return false;
+  const titleText = normalizeSearchText(title);
+  if (!titleText) return false;
+  const tokens = queryText.split(' ').filter(Boolean);
+  return tokens.length > 0 && tokens.every((token) => titleText.includes(token));
+}
+
 export function isDubOrSubForeignTitle(title) {
   return /\b(?:dub(?:bing)?\s*indo(?:nesia)?|indo(?:nesian)?\s*dub|sulih\s*suara(?:\s*indo(?:nesia)?)?|sub(?:title)?\s*indo(?:nesia)?)\b/i.test(
     String(title || '')

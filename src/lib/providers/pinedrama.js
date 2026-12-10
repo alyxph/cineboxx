@@ -1,5 +1,6 @@
 import { normalizeSources } from '../playback.js';
 import { isHlsPlaybackAvailable } from '../hls-gateway.js';
+import { isSearchTitleRelevant } from '../search-filters.js';
 
 const BASE_URL = 'https://pinedrama.com';
 const BROWSER_UA =
@@ -738,6 +739,7 @@ export async function searchPineDrama(query, page = 1) {
     const seenSlugs = new Set();
     const videos = [];
     for (const item of combined) {
+      if (!isSearchTitleRelevant(item.title, cleanQuery)) continue;
       if (seenSlugs.has(item.slug)) continue;
       seenSlugs.add(item.slug);
       const { slug: _slug, ...video } = item;

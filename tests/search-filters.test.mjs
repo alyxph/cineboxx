@@ -5,6 +5,8 @@ import {
   filterSearchVideos,
   getSearchFilterStats,
   isIndonesianSearchVideo,
+  isSearchTitleRelevant,
+  normalizeSearchText,
   sortVideosByNewest,
 } from '../src/lib/search-filters.js';
 
@@ -116,6 +118,21 @@ test('search filters distinguish Indonesian films cleanly across NgeFilm21, Dubb
     { id: 'DubbIndo', count: 2 },
     { id: 'PineDrama', count: 0 },
   ]);
+});
+
+test('isSearchTitleRelevant keeps only titles containing every searched keyword', () => {
+  assert.equal(normalizeSearchText("  The Driver's Ascent (2024) "), 'the driver ascent 2024');
+
+  assert.equal(isSearchTitleRelevant('Taxi Driver', 'taxi driver'), true);
+  assert.equal(isSearchTitleRelevant('The Driver in the Crosshairs', 'taxi driver'), false);
+  assert.equal(isSearchTitleRelevant('The Driver in the Crosshairs', 'driver'), true);
+  assert.equal(isSearchTitleRelevant("The Driver's Ascent", 'driver ascent'), true);
+  assert.equal(isSearchTitleRelevant('Takdir Cinta Sang CEO', 'cinta ceo'), true);
+  assert.equal(isSearchTitleRelevant('Dilan 1990', 'dilan 1991'), false);
+  assert.equal(isSearchTitleRelevant('Café de Flore', 'cafe'), true);
+  assert.equal(isSearchTitleRelevant('Любовь и ненависть', 'любовь'), true);
+  assert.equal(isSearchTitleRelevant('รักสุดท้าย', 'รัก'), true);
+  assert.equal(isSearchTitleRelevant('The Driver', ''), false);
 });
 
 test('extractReleaseSortScore and sortVideosByNewest prioritize releaseDate then year then title year', () => {
