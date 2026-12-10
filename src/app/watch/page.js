@@ -3,8 +3,8 @@
 import { Suspense, useEffect, useEffectEvent, useMemo, useState, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import Navbar from '@/components/Navbar';
-import VideoPlayer from '@/components/VideoPlayer';
 import { buildWatchUrl } from '@/lib/watch';
 import { getWatchPreference, saveProgress, saveWatchPreference } from '@/lib/storage';
 import { prefetchEpisodeCatalogSource } from '@/lib/episode-preload';
@@ -50,6 +50,15 @@ function formatVersionLabel(version) {
 }
 
 const ngeFilmHome = '/?server=NgeFilm21';
+
+const VideoPlayer = dynamic(() => import('@/components/VideoPlayer'), {
+  ssr: false,
+  loading: () => (
+    <div role="status" className="aspect-video w-full flex items-center justify-center text-sm text-gray-300 bg-black">
+      Memuat pemutar video...
+    </div>
+  ),
+});
 
 function WatchContent() {
   const searchParams = useSearchParams();
