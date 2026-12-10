@@ -40,25 +40,12 @@ export async function GET(request) {
       targetUrl.includes('bstarstatic.com') ||
       targetUrl.includes('bilibili.');
 
-    const isMovieBox =
-      targetUrl.includes('hakunaymatata.com') ||
-      targetUrl.includes('aoneroom.com') ||
-      targetUrl.includes('inmoviebox.com') ||
-      targetUrl.includes('sportslive.wine') ||
-      targetUrl.includes('vidio-ugc.com') ||
-      targetUrl.includes('fzmovies.cms') ||
-      targetUrl.includes('m-stream.') ||
-      targetUrl.includes('wefeed-');
-
     let effectiveUserAgent = userAgent;
     let effectiveReferer = referer;
 
     if (isBili) {
       effectiveUserAgent = 'Bilibili Freedome/1.0.0 (Android; 13)';
       effectiveReferer = ''; // Do not send desktop referer to avoid 403 on Bilibili CDNs
-    } else if (isMovieBox) {
-      effectiveUserAgent = 'MovieBox/4.0.02 (Android 14; Pixel 6)';
-      effectiveReferer = ''; // Do not send desktop or local referer to avoid 428/403 on MovieBox CDNs
     }
 
     const headers = {
@@ -172,7 +159,7 @@ export async function GET(request) {
       } else {
         headers['Range'] = range;
       }
-    } else if (!isM3u8Url && !isMpdUrl && (isMovieBox || /\.mp4($|\?)/i.test(targetUrl))) {
+    } else if (!isM3u8Url && !isMpdUrl && /\.mp4($|\?)/i.test(targetUrl)) {
       // For initial MP4 probe without range, request first chunk with 206
       headers['Range'] = `bytes=0-${INITIAL_CHUNK_SIZE - 1}`;
     }
@@ -327,7 +314,22 @@ export async function GET(request) {
     if (upstreamResponse.status === 206) {
       const contentRange = upstreamResponse.headers.get('content-range');
       if (contentRange) responseHeaders.set('Content-Range', contentRange);
+      const etag = upstreamResponse.headers.get('etag');
+      if (etag) responseHeaders.set('ETag', etag);
+      const lastModified = upstreamResponse.headers.get('last-modified');
+      if (lastModified) responseHeaders.set('Last-Modified', lastModified);
       responseHeaders.set('Cache-Control', 'public, max-age=3600');
+
+      const upstreamLength = upstreamResponse.headers.get('content-length');
+      const isCompressed = Boolean(upstreamResponse.headers.get('content-encoding'));
+      if (upstreamLength && !isCompressed) {
+        responseHeaders.set('Content-Length', upstreamLength);
+        return new Response(upstreamResponse.body, {
+          status: 206,
+          statusText: 'Partial Content',
+          headers: responseHeaders,
+        });
+      }
 
       const chunkBuffer = await upstreamResponse.arrayBuffer();
       responseHeaders.set('Content-Length', String(chunkBuffer.byteLength));
@@ -374,19 +376,8 @@ export async function HEAD(request) {
     if (!targetUrl) return new Response(null, { status: 400 });
 
     const isBili = targetUrl.includes('bilivideo.com') || targetUrl.includes('bilibili.');
-    const isMovieBox =
-      targetUrl.includes('hakunaymatata.com') ||
-      targetUrl.includes('aoneroom.com') ||
-      targetUrl.includes('inmoviebox.com') ||
-      targetUrl.includes('sportslive.wine') ||
-      targetUrl.includes('vidio-ugc.com') ||
-      targetUrl.includes('fzmovies.cms') ||
-      targetUrl.includes('m-stream.') ||
-      targetUrl.includes('wefeed-');
-
-    let effectiveUserAgent = request.headers.get('user-agent') || 'MovieBox/4.0.02 (Android 14; Pixel 6)';
+    let effectiveUserAgent = request.headers.get('user-agent') || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
     if (isBili) effectiveUserAgent = 'Bilibili Freedome/1.0.0 (Android; 13)';
-    else if (isMovieBox) effectiveUserAgent = 'MovieBox/4.0.02 (Android 14; Pixel 6)';
 
     // Probe upstream with Range: bytes=0-0 to obtain the exact total Content-Length
     const upstreamRes = await fetch(targetUrl, {

@@ -1,13 +1,13 @@
 # 🎬 CineBox Web
 
-Aplikasi web streaming film dan serial TV modern berbasis Next.js 16 (App Router), memakai MovieBox langsung dan adapter CineFlow opsional untuk sumber tambahan/Live TV. Transcode HLS untuk sumber HEVC memerlukan server Node/Docker persisten; lihat [panduan HLS](docs/hls-transcode.md).
+Aplikasi web streaming film dan serial TV modern berbasis Next.js 16 (App Router), dengan adapter CineFlow opsional serta provider PineDrama, DubbIndo, dan NgeFilm21. Transcode HLS untuk sumber HEVC memerlukan server Node/Docker persisten; lihat [panduan HLS](docs/hls-transcode.md).
 
 ---
 
 ## ✨ Fitur Utama
 
 - **🚀 Server Multi-Sumber (CineFlow Integrated):**
-  - MovieBox, Rebahin, Bstation, WeTV, Youku, Anichin, Samehadaku, FreeReels, dll.
+  - PineDrama, DubbIndo, NgeFilm21, serta model CineFlow seperti Rebahin, Bstation, WeTV, Youku, Anichin, Samehadaku, FreeReels, dll.
   - Auto-refresh token Bearer & Device Instance ID otomatis di background.
 - **🛡️ Smart Streaming & CORS Proxy (`/api/stream`):**
   - Meneruskan header `Referer` dan `User-Agent` yang dibutuhkan server pihak ketiga.
@@ -108,7 +108,7 @@ cineboxweb/
 │   │   ├── DetailModal.jsx              # Modal detail & pemilih episode
 │   │   └── VideoPlayer.jsx              # Pemutar video kustom Hls.js
 │   └── lib/
-│       ├── catalog.js                   # Router katalog MovieBox / provider tambahan
+│       ├── catalog.js                   # Router katalog provider (CineFlow, PineDrama, DubbIndo, NgeFilm21)
 │       ├── providers/cineflow.js         # Adapter CineFlow untuk sumber tambahan
 │       └── storage.js                   # Manajemen Favorit & Riwayat lokal
 ├── package.json

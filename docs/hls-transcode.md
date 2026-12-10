@@ -1,6 +1,6 @@
 # Transcode HLS untuk sumber HEVC
 
-Daftar kualitas MovieBox hanya menampilkan resolusi yang disediakan sumber,
+Daftar kualitas hanya menampilkan resolusi yang disediakan sumber,
 satu pilihan per resolusi (misalnya 1080p, 720p, 320p). Tidak ada pilihan codec
 atau kualitas tambahan. H.264 native dipilih jika tersedia pada resolusi yang sama.
 Jika sumber terpilih HEVC, player memeriksa dukungan browser: browser yang

@@ -1,33 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSources, getCategories, getVideos, getMovieDetail, searchCatalog } from '../src/lib/catalog.js';
+import { getSources, searchCatalog } from '../src/lib/catalog.js';
 
-test('MovieBox catalog routes independently and valid empty searches remain successful', async () => {
+test('catalog exposes only configured sources and keeps valid empty CineFlow searches successful', async () => {
   const originalFetch = globalThis.fetch;
-  const originalToken = process.env.MOVIEBOX_TOKEN;
-  const originalEnabled = process.env.CINEFLOW_ENABLED;
-  process.env.MOVIEBOX_TOKEN = 'catalog-test';
-  process.env.CINEFLOW_ENABLED = '1';
-  const paths = [];
-  globalThis.fetch = async (url) => {
-    const parsed = new URL(url);
-    assert.equal(parsed.hostname, 'apig.inmoviebox.com');
-    paths.push(parsed.pathname);
-    return Response.json({ code: 0, data: parsed.pathname.endsWith('/get')
-      ? { subjectId: 'catalog-movie', title: 'Catalog Movie', subjectType: 1 }
-      : { list: [], results: [] } });
-  };
+  const originalCineflow = process.env.CINEFLOW_ENABLED;
+  const originalBaseUrl = process.env.CINEFLOW_BASE_URL;
+  const originalRefreshToken = process.env.CINEFLOW_REFRESH_TOKEN;
+  const originalPineDrama = process.env.PINEDRAMA_ENABLED;
+  const originalDubbIndo = process.env.DUBBINDO_ENABLED;
+  const originalNgeFilm = process.env.NGEFILM_ENABLED;
+
+  process.env.CINEFLOW_ENABLED = '0';
+  process.env.PINEDRAMA_ENABLED = '0';
+  process.env.DUBBINDO_ENABLED = '0';
+  process.env.NGEFILM_ENABLED = '0';
+
   try {
-    assert.ok((await getCategories('Moviebox')).length);
-    assert.deepEqual((await getVideos({ modelId: 'Moviebox', categoryId: 'trending', page: 812 })).videos, []);
-    assert.equal((await getMovieDetail('Moviebox', 'catalog-movie')).title, 'Catalog Movie');
-    process.env.CINEFLOW_ENABLED = '0';
-    assert.deepEqual(await getSources(), [{ id: 'Moviebox', name: 'Moviebox', contentType: 'movie_tv' }]);
+    assert.deepEqual(await getSources(), []);
+    await assert.rejects(searchCatalog('catalog-empty-result', 1), /Tidak ada sumber katalog yang aktif/);
+
+    process.env.CINEFLOW_ENABLED = '1';
+    process.env.CINEFLOW_BASE_URL = 'https://cineflow.example/';
+    process.env.CINEFLOW_REFRESH_TOKEN = 'catalog-test';
+
+    const searchCalls = [];
+    globalThis.fetch = async (url) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.hostname, 'cineflow.example');
+      if (parsed.pathname.endsWith('/api/app/auth/refresh-token')) {
+        return Response.json({ data: { token_info: { access_token: 'catalog-token' } } });
+      }
+      if (parsed.pathname.endsWith('/api/modelles/search')) {
+        searchCalls.push(parsed.pathname);
+        return Response.json({ data: [] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
     assert.deepEqual((await searchCatalog('catalog-empty-result', 1)).videos, []);
-    assert.equal(paths.length, 3);
+    assert.equal(searchCalls.length, 2);
   } finally {
     globalThis.fetch = originalFetch;
-    for (const [key, value] of [['MOVIEBOX_TOKEN', originalToken], ['CINEFLOW_ENABLED', originalEnabled]]) {
+    for (const [key, value] of [
+      ['CINEFLOW_ENABLED', originalCineflow],
+      ['CINEFLOW_BASE_URL', originalBaseUrl],
+      ['CINEFLOW_REFRESH_TOKEN', originalRefreshToken],
+      ['PINEDRAMA_ENABLED', originalPineDrama],
+      ['DUBBINDO_ENABLED', originalDubbIndo],
+      ['NGEFILM_ENABLED', originalNgeFilm],
+    ]) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   }

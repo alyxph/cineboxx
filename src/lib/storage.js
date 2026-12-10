@@ -3,6 +3,20 @@
 const KEY_PROGRESS = 'cinebox_playback_progress';
 const KEY_SUBTITLE_SYNC = 'cinebox_subtitle_sync';
 
+const memoryPreferences = new Map();
+
+export function getWatchPreference(key) {
+  if (typeof window === 'undefined') return null;
+  try {
+    return JSON.parse(localStorage.getItem(`cinebox_pref_${key}`)) ?? memoryPreferences.get(key) ?? null;
+  } catch { return memoryPreferences.get(key) ?? null; }
+}
+
+export function saveWatchPreference(key, value) {
+  memoryPreferences.set(key, value);
+  try { localStorage.setItem(`cinebox_pref_${key}`, JSON.stringify(value)); } catch {}
+}
+
 const subtitleKey = (videoId, episodeId, subtitleName) =>
   [videoId, episodeId || '', subtitleName || 'default'].join(':');
 

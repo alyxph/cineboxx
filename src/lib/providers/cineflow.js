@@ -1,11 +1,4 @@
 import { normalizeSources } from '../playback.js';
-import {
-  getMovieboxCategories,
-  getMovieboxVideos,
-  getMovieboxDetail,
-  getMovieboxSource,
-  searchMoviebox,
-} from '../moviebox.js';
 
 const BASE_URL = process.env.CINEFLOW_BASE_URL || 'https://ngintipya2.cineflow.my.id/';
 
@@ -296,13 +289,7 @@ export async function getSources() {
     const cached = getCached(cacheKey);
     if (cached) return cached;
 
-    const movieboxSource = {
-      id: 'Moviebox',
-      name: 'Moviebox',
-      contentType: 'movie_tv',
-    };
-
-    let list = [movieboxSource];
+    let list = [];
 
     try {
       const data = requireResult(await cineflowRequest('api/modelles/models'));
@@ -322,9 +309,9 @@ export async function getSources() {
         }))
         .filter((item) => String(item.id).toLowerCase() !== 'moviebox');
 
-      list = [movieboxSource, ...cineflowList];
+      list = cineflowList;
     } catch (err) {
-      console.warn('[CineFlow] Models fetch failed, using Moviebox as default server:', err.message);
+      console.warn('[CineFlow] Models fetch failed:', err.message);
     }
 
     if (list.length > 0) {
@@ -338,10 +325,6 @@ export async function getSources() {
  * Fetch categories for a specific source (cached for 10 min with in-flight deduplication)
  */
 export async function getCategories(modelId) {
-  if (String(modelId || '').toLowerCase() === 'moviebox') {
-    return getMovieboxCategories();
-  }
-
   const cacheKey = `categories:${modelId}`;
   return dedupeRequest(cacheKey, async () => {
     const cached = getCached(cacheKey);
@@ -392,10 +375,6 @@ function isExcludedVideo(item) {
  * Fetch videos with pagination (cached for 2 min with in-flight deduplication)
  */
 export async function getVideos({ modelId, categoryId = '', page = 1 }) {
-  if (String(modelId || '').toLowerCase() === 'moviebox') {
-    return getMovieboxVideos({ categoryId, page });
-  }
-
   let activeCatId = categoryId;
 
   // Auto-resolve category ID if missing (since CineFlow server requires category_id)
@@ -564,10 +543,6 @@ export async function getVideos({ modelId, categoryId = '', page = 1 }) {
  * Fetch movie or series detail (cached for 3 min with in-flight deduplication)
  */
 export async function getMovieDetail(modelId, id) {
-  if (String(modelId || '').toLowerCase() === 'moviebox') {
-    return getMovieboxDetail(id);
-  }
-
   if (isExcludedVideo({ id })) {
     return {
       id: String(id),
@@ -660,10 +635,6 @@ export async function getMovieDetail(modelId, id) {
  * Fetch video streaming sources, subtitles & headers with multi-tier fallback
  */
 export async function getMovieSource(modelId, id, episodeId = '') {
-  if (String(modelId || '').toLowerCase() === 'moviebox') {
-    return getMovieboxSource(id, episodeId);
-  }
-
   let targetEpisodeId = episodeId;
   let fallbackDirectUrl = '';
   const cachedDetail = getCached(`detail:${modelId}:${id}`);
@@ -834,7 +805,7 @@ export async function searchCineflow(query, page = 1) {
             title: item.title || item.name || 'Tanpa Judul',
             poster: item.cover || item.cover_url || item.poster || item.thumbnail || '',
             type: item.type || (ct === 'short_drama' ? 'short_drama' : 'movie'),
-            modelId: detectedModelId || 'moviebox',
+            modelId: detectedModelId || '',
           });
         }
       } catch (e) {
@@ -843,26 +814,7 @@ export async function searchCineflow(query, page = 1) {
     }
 
     };
-    const searchMovieboxProvider = async () => {
-    // Search MovieBox
-    try {
-      const mbData = await searchMoviebox(cleanQuery, Number(page));
-      if (Array.isArray(mbData?.videos)) {
-        successfulSearches++;
-        for (const item of mbData.videos) {
-          const id = String(item.id || '');
-          if (id && !seenIds.has(`Moviebox:${id}`)) {
-            seenIds.add(`Moviebox:${id}`);
-            rawVideos.push(item);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('[Search] MovieBox search error:', e.message);
-    }
-
-    };
-    await Promise.all([searchProviders(), searchMovieboxProvider()]);
+    await searchProviders();
 
     if (!successfulSearches) throw new Error('Pencarian gagal terhubung ke server. Silakan coba lagi.');
 

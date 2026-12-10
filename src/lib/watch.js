@@ -18,6 +18,11 @@ export function buildWatchUrl(video, episode = null, seasonName = null) {
   const params = new URLSearchParams();
   params.set('model_id', String(video.modelId || ''));
   params.set('id', String(video.id || ''));
+  if (video.modelId === 'PineDrama' && video.language === 'id') {
+    params.set('language', 'id');
+    params.set('episode_id', 'id:1');
+    params.set('ep', '1');
+  }
 
   if (video.title) params.set('title', video.title);
   if (video.poster) params.set('poster', video.poster);

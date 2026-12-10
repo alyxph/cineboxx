@@ -2,8 +2,18 @@
 
 import { useState, useEffect, useRef, useCallback, useEffectEvent } from 'react';
 import Hls from 'hls.js';
-import { initialQuality, adaptiveQuality, qualityLadder } from '@/lib/adaptive-quality';
+import { adaptiveQuality, qualityLadder } from '@/lib/adaptive-quality';
 import { browserSupportsHevc, isHevcSource, playbackSource, sourceResolution } from '@/lib/transcode-sources';
+import {
+  episodeCacheKey,
+  episodePreloadStore,
+  orderStreams,
+  pickInitialStream,
+  lowerQualityStream,
+  prefetchEpisodeCatalogSource,
+  shouldPreloadVideoMedia,
+  shouldWarmHlsManifest,
+} from '@/lib/episode-preload';
 import {
   Play,
   Pause,
@@ -23,45 +33,13 @@ import {
   PictureInPicture2,
   RadioOff,
   Tv,
-  Film,
 } from 'lucide-react';
-import { saveProgress, getProgress, getSubtitleDelay, saveSubtitleDelay } from '@/lib/storage';
+import { saveProgress, getProgress, getSubtitleDelay, saveSubtitleDelay, getWatchPreference, saveWatchPreference } from '@/lib/storage';
 import { fetchJson } from '@/lib/http';
 import { isLiveVideo, streamKind, proxyUrl, normalizeSources, createHlsSessionId, LIVE_SOURCE_TIMEOUT, LIVE_START_TIMEOUT, LIVE_STALL_TIMEOUT } from '@/lib/playback';
 import { parseSubtitleText, subtitleTextAt } from '@/lib/subtitles';
 
-const RECOMMENDED_MOVIES = [
-  {
-    id: '5390197429792821032',
-    title: 'Titanic',
-    poster: 'https://pbcdn.aoneroom.com/image/2026/01/27/230959ee38bcae528aa8e9cff532d603.jpg',
-  },
-  {
-    id: '1654274595068805784',
-    title: 'Avatar',
-    poster: 'https://pbcdn.aoneroom.com/image/2026/01/27/d0afc578a156ad5e2f754fc36081da26.jpg',
-  },
-  {
-    id: '6027841441853048416',
-    title: 'John Wick',
-    poster: 'https://pbcdn.aoneroom.com/image/2026/01/27/e780c98f8245ea378875560936fef95b.jpg',
-  },
-  {
-    id: '8328377108439386184',
-    title: 'Iron Man',
-    poster: 'https://pbcdn.aoneroom.com/image/2026/01/27/9064821a81dc1c2573f084ba68c3ea6f.jpg',
-  },
-  {
-    id: '977486567826752424',
-    title: 'Inception',
-    poster: 'https://pbcdn.aoneroom.com/image/2026/01/27/ca253372223725b74b1e5ec6042db5ae.jpg',
-  },
-  {
-    id: '1007576544987988816',
-    title: 'Spider-Man',
-    poster: 'https://pbcdn.aoneroom.com/image/2023/08/11/ff7e28b18536cfdb575dfa5e5520fe48.jpg',
-  },
-];
+const IFRAME_FAILOVER_TIMEOUT = 10000;
 
 function base64UrlToHex(base64Url) {
   if (!base64Url || typeof base64Url !== 'string') return '';
@@ -88,6 +66,7 @@ function base64UrlToHex(base64Url) {
 export default function VideoPlayer(props) {
   const [attempt, setAttempt] = useState(0);
   return <PlayerSession key={`${props.video.modelId}:${props.video.id}`} {...props} attempt={attempt} onRetry={() => {
+    episodePreloadStore.invalidate(episodeCacheKey(props.video.modelId, props.video.id, props.episode?.id));
     props.onPlaybackState?.('loading');
     setAttempt((value) => value + 1);
   }} />;
@@ -96,6 +75,12 @@ export default function VideoPlayer(props) {
 function PlayerSession({
   video,
   episode = null,
+  nextEpisode = null,
+  upcomingEpisode = null,
+  audioVersions = [],
+  dubUnavailable = false,
+  subtitleVersions = [],
+  onAudioVersion,
   seasonName = null,
   onClose,
   onNextEpisode = null,
@@ -106,15 +91,23 @@ function PlayerSession({
 }) {
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const slotRefs = useRef([null, null]);
+  const [activeSlot, setActiveSlot] = useState(0);
+  const activeSlotRef = useRef(0);
+  const promotedSlotRef = useRef(null);
   const audioRef = useRef(null);
   const hlsRef = useRef(null);
   const shakaRef = useRef(null);
   const hideControlsTimer = useRef(null);
   const episodeBannerTimer = useRef(null);
+  const warmSwitchTimerRef = useRef(null);
+  const preloadedMediaRef = useRef(null);
   const loadedIframeUrl = useRef('');
+  const iframeNoticeTimerRef = useRef(null);
   const prevEpisodeIdRef = useRef(episode?.id || null);
 
   const [loading, setLoading] = useState(true);
+  const [currentReady, setCurrentReady] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [error, setError] = useState(null);
   const [isChannelOffline, setIsChannelOffline] = useState(false);
@@ -124,15 +117,20 @@ function PlayerSession({
   const [episodeBanner, setEpisodeBanner] = useState(null);
   const [ended, setEnded] = useState(false);
   const failedStreams = useRef(new Set());
+  const [failedIframeState, setFailedIframeState] = useState({ key: '', urls: [] });
+  const [iframeRetryState, setIframeRetryState] = useState({ key: '', count: 0 });
   const hevcDecodeFailed = useRef(false);
   const streamRecoveryHistory = useRef(new Map());
 
 
   // Stream data
   const [streams, setStreams] = useState([]);
+  const currentKey = episodeCacheKey(video.modelId, video.id, episode?.id);
+  const [loadedKey, setLoadedKey] = useState(null);
   const [selectedStream, setSelectedStream] = useState(null);
+  const [nativeSize, setNativeSize] = useState(null);
   const [autoQuality, setAutoQuality] = useState(true);
-  const qualityPreference = useRef({ key: '', mode: 'auto', height: 0, url: '' });
+  const qualityPreference = useRef(null);
   const qualityHealth = useRef({ changedAt: 0, stableSince: 0, waitingSince: 0 });
   const resumePausedRef = useRef(false);
   const loadingPositionRef = useRef(0);
@@ -161,8 +159,76 @@ function PlayerSession({
   const [settingsTab, setSettingsTab] = useState('main'); // 'main' | 'quality' | 'speed'
 
   const isIframe = streamKind(selectedStream) === 'iframe';
+  const iframeStreams = streams.filter((s) => streamKind(s) === 'iframe');
+  const failedIframeUrls = failedIframeState.key === currentKey ? failedIframeState.urls : [];
+  const iframeRetryKey = iframeRetryState.key === currentKey ? iframeRetryState.count : 0;
   const isLive = isLiveVideo(video);
   const canonicalStream = (stream) => stream?.retryOf || stream?.originalSource || stream;
+
+  const selectIframeServer = (stream) => {
+    if (!stream) return;
+    if (iframeNoticeTimerRef.current) {
+      clearTimeout(iframeNoticeTimerRef.current);
+      iframeNoticeTimerRef.current = null;
+    }
+    loadedIframeUrl.current = '';
+    failedStreams.current.delete(stream);
+    setFailedIframeState((prev) => ({
+      key: currentKey,
+      urls: prev.key === currentKey ? prev.urls.filter((url) => url !== stream.url) : [],
+    }));
+    setError(null);
+    setNotice('');
+    setLoading(true);
+    setIframeRetryState((prev) => ({
+      key: currentKey,
+      count: (prev.key === currentKey ? prev.count : 0) + 1,
+    }));
+    setSelectedStream(stream);
+  };
+
+  const switchToNextIframeServer = (reason = 'error') => {
+    if (iframeNoticeTimerRef.current) {
+      clearTimeout(iframeNoticeTimerRef.current);
+      iframeNoticeTimerRef.current = null;
+    }
+    const current = canonicalStream(selectedStream);
+    if (reason !== 'manual') {
+      if (current) {
+        failedStreams.current.add(current);
+        setFailedIframeState((prev) => {
+          const urls = prev.key === currentKey ? prev.urls : [];
+          return urls.includes(current.url) ? { key: currentKey, urls } : { key: currentKey, urls: [...urls, current.url] };
+        });
+      }
+      const next = iframeStreams.find((s) => !failedStreams.current.has(s));
+      if (next) {
+        loadedIframeUrl.current = '';
+        setLoading(true);
+        setError(null);
+        setNotice(`${current?.name || 'Server'} tidak merespons, beralih ke ${next.name}...`);
+        setIframeRetryState((prev) => ({
+          key: currentKey,
+          count: (prev.key === currentKey ? prev.count : 0) + 1,
+        }));
+        setSelectedStream(next);
+        return;
+      }
+      setLoading(false);
+      setNotice('Semua server pemutar eksternal belum merespons. Coba pilih server lain di bawah atau tekan Coba Lagi.');
+      return;
+    }
+
+    if (iframeStreams.length > 1) {
+      const currentIdx = iframeStreams.findIndex((s) => s === current || s.url === current?.url);
+      const next = iframeStreams[(currentIdx + 1) % iframeStreams.length];
+      selectIframeServer(next);
+    }
+  };
+
+  const onIframeTimeout = useEffectEvent(() => {
+    switchToNextIframeServer('timeout');
+  });
 
   // Format time (seconds -> HH:MM:SS or MM:SS)
   const formatTime = (secs) => {
@@ -206,7 +272,14 @@ function PlayerSession({
       setSelectedStream(playbackSource(next, (browserSupportsHevc(videoRef.current) && !hevcDecodeFailed.current)));
       return;
     }
+    if (warmSwitchTimerRef.current) {
+      clearTimeout(warmSwitchTimerRef.current);
+      warmSwitchTimerRef.current = null;
+    }
     const info = offline ? 'Koneksi internet terputus. Hubungkan kembali lalu tekan Coba Lagi.' : message;
+    if (!offline) {
+      episodePreloadStore.invalidate(episodeCacheKey(video.modelId, video.id, episode?.id));
+    }
     setLoading(false);
     setBuffering(false);
     setIsPlaying(false);
@@ -247,7 +320,25 @@ function PlayerSession({
     }, 6000);
   });
 
-  const resetForSource = useEffectEvent(() => {
+  const releasePreloadedMedia = useCallback(() => {
+    const entry = preloadedMediaRef.current;
+    if (!entry) return;
+    preloadedMediaRef.current = null;
+    try {
+      entry.cleanup?.();
+      if (entry.slot !== activeSlotRef.current) {
+        entry.video.pause();
+        entry.video.removeAttribute('src');
+        entry.video.load();
+      }
+    } catch {}
+  }, []);
+
+  const resetForSource = useEffectEvent((warm = false) => {
+    if (warmSwitchTimerRef.current) {
+      clearTimeout(warmSwitchTimerRef.current);
+      warmSwitchTimerRef.current = null;
+    }
     const isEpisodeSwitch =
       prevEpisodeIdRef.current != null &&
       episode?.id != null &&
@@ -261,20 +352,30 @@ function PlayerSession({
     failedStreams.current.clear();
     streamRecoveryHistory.current.clear();
     loadedIframeUrl.current = '';
+    if (iframeNoticeTimerRef.current) {
+      clearTimeout(iframeNoticeTimerRef.current);
+      iframeNoticeTimerRef.current = null;
+    }
     hevcDecodeFailed.current = false;
     resumePositionRef.current = null;
     resumePausedRef.current = false;
-    const qualityKey = `${video.id}:${episode?.id || ''}`;
-    if (qualityPreference.current.key !== qualityKey) {
-      qualityPreference.current = { key: qualityKey, mode: 'auto', height: 0, url: '' };
-      setAutoQuality(true);
-    }
+    qualityPreference.current = isLive ? null : getWatchPreference('quality');
+    setAutoQuality(qualityPreference.current?.mode !== 'manual');
     qualityHealth.current = { changedAt: Date.now(), stableSince: Date.now(), waitingSince: 0 };
-    setLoading(true);
+    setCurrentReady(false);
+    if (warm) {
+      setLoading(false);
+      warmSwitchTimerRef.current = setTimeout(() => {
+        setLoading(true);
+      }, 400);
+    } else {
+      setLoading(true);
+      setStreams([]);
+      setSelectedStream(null);
+    }
     setBuffering(false);
     setError(null);
     setIsChannelOffline(false);
-
 
     setNotice('');
     setEnded(false);
@@ -283,8 +384,6 @@ function PlayerSession({
     setDuration(0);
     setKnownDuration(0);
     seekOffsetRef.current = 0;
-    setStreams([]);
-    setSelectedStream(null);
     setSubtitles([]);
     setSelectedSubtitle(null);
     setSubtitleCues([]);
@@ -293,59 +392,117 @@ function PlayerSession({
   });
   useEffect(() => {
     const controller = new AbortController();
+    const cachedEntry = episodePreloadStore.get(currentKey);
     // Reset episode state while retaining the fullscreen media element.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    resetForSource();
+    resetForSource(Boolean(cachedEntry));
+
+    const applyLoadedData = (data) => {
+      if (!data?.streams?.length) {
+        episodePreloadStore.invalidate(currentKey);
+        failStream('Tidak ada sumber siaran/video yang tersedia.');
+        return;
+      }
+      const ordered = orderStreams(data.streams);
+      setLoadedKey(currentKey);
+      setStreams(ordered);
+      const hevcSupported = (browserSupportsHevc(videoRef.current) && !hevcDecodeFailed.current);
+      const picked = pickInitialStream(ordered, {
+        preference: qualityPreference.current,
+        hevcSupported,
+        connection: navigator.connection,
+        isLive,
+      });
+      setAutoQuality(!picked?.usedManual);
+      qualityHealth.current.changedAt = Date.now();
+
+      const expectedPlayUrl = picked?.stream ? proxyUrl(picked.stream.url, picked.stream.headers) : '';
+      const preloaded = preloadedMediaRef.current;
+      const canPromoteStandby =
+        !isLive &&
+        picked?.stream &&
+        shouldPreloadVideoMedia(picked.stream) &&
+        preloaded &&
+        preloaded.key === currentKey &&
+        preloaded.playUrl === expectedPlayUrl &&
+        preloaded.slot !== activeSlotRef.current &&
+        slotRefs.current[preloaded.slot] &&
+        !slotRefs.current[preloaded.slot].error &&
+        slotRefs.current[preloaded.slot].getAttribute('src') === expectedPlayUrl &&
+        !document.pictureInPictureElement &&
+        !videoRef.current?.webkitDisplayingFullscreen;
+
+      if (canPromoteStandby) {
+        const targetSlot = preloaded.slot;
+        const targetEl = slotRefs.current[targetSlot];
+        try { videoRef.current?.pause(); } catch {}
+        preloaded.cleanup?.();
+        preloadedMediaRef.current = null;
+        promotedSlotRef.current = { slot: targetSlot, playUrl: expectedPlayUrl };
+        activeSlotRef.current = targetSlot;
+        videoRef.current = targetEl;
+        setActiveSlot(targetSlot);
+        if (Number.isFinite(targetEl.duration) && targetEl.duration > 0) {
+          setDuration(targetEl.duration);
+        }
+      } else {
+        promotedSlotRef.current = null;
+        releasePreloadedMedia();
+      }
+
+      setSelectedStream(picked?.stream || null);
+      if (data.duration && data.duration > 0) {
+        setKnownDuration(data.duration);
+      }
+      setSubtitles(data.subtitles);
+      const caption = getWatchPreference('caption');
+      const preferredSubtitle = caption === false ? null : data.subtitles.find((sub) => sub.name === caption)
+        || data.subtitles.find((sub) => /indonesia|\b(id|ina)\b/i.test(sub.name)) || data.subtitles[0] || null;
+      setSelectedSubtitle(preferredSubtitle);
+      setSubtitleDelay(getSubtitleDelay(video.id, episode?.id, preferredSubtitle?.name));
+    };
+
+    if (cachedEntry) {
+      applyLoadedData(cachedEntry.data);
+      return () => controller.abort();
+    }
+
     async function loadSource() {
       try {
-        const params = new URLSearchParams({ model_id: video.modelId, id: video.id });
-        if (episode?.id != null) params.set('episode_id', episode.id);
-        const json = await fetchJson(`/api/catalog/source?${params}`, {
-          signal: controller.signal, timeoutMs: isLive ? LIVE_SOURCE_TIMEOUT : 30000,
+        const data = await episodePreloadStore.fetchOrGet(currentKey, async () => {
+          const params = new URLSearchParams({ model_id: video.modelId, id: video.id });
+          if (episode?.id != null) params.set('episode_id', episode.id);
+          const json = await fetchJson(`/api/catalog/source?${params}`, {
+            timeoutMs: isLive ? LIVE_SOURCE_TIMEOUT : 30000,
+          });
+          return normalizeSources(json.data);
         });
         if (controller.signal.aborted) return;
-        const data = normalizeSources(json.data);
-        if (!data.streams.length) {
-          failStream('Tidak ada sumber siaran/video yang tersedia.');
-          return;
-        }
-        const ordered = [...data.streams].sort((a, b) => {
-          const rank = { file: 0, hls: 1, dash: 2, iframe: 3 };
-          return rank[streamKind(a)] - rank[streamKind(b)];
-        });
-        setStreams(ordered);
-        const preference = qualityPreference.current;
-        const manual = preference.mode === 'manual' && ordered.find((stream) => preference.height
-          ? sourceResolution(stream) === preference.height : stream.url === preference.url);
-        const hevcSupported = (browserSupportsHevc(videoRef.current) && !hevcDecodeFailed.current);
-        const initial = manual || (isLive ? ordered[0] : initialQuality(ordered, navigator.connection, hevcSupported));
-        if (preference.mode === 'manual' && !manual) { preference.mode = 'auto'; setAutoQuality(true); }
-        qualityHealth.current.changedAt = Date.now();
-        setSelectedStream(playbackSource(initial, hevcSupported));
-        if (data.duration && data.duration > 0) {
-          setKnownDuration(data.duration);
-        }
-        setSubtitles(data.subtitles);
-        const preferredSubtitle = data.subtitles.find((sub) => /indonesia|\b(id|ina)\b/i.test(sub.name)) || data.subtitles[0] || null;
-        setSelectedSubtitle(preferredSubtitle);
-        setSubtitleDelay(getSubtitleDelay(video.id, episode?.id, preferredSubtitle?.name));
+        applyLoadedData(data);
       } catch (error) {
         if (!controller.signal.aborted) failStream(error.message || 'Gagal memuat sumber video.');
       }
     }
     loadSource();
     return () => controller.abort();
-  }, [video.id, video.modelId, episode?.id, isLive, attempt]);
+  }, [video.id, video.modelId, episode?.id, currentKey, isLive, attempt, releasePreloadedMedia]);
 
   useEffect(() => {
     if (!selectedSubtitle) return;
+    const subUrl = proxyUrl(selectedSubtitle.url, selectedSubtitle.headers);
+    const cachedText = episodePreloadStore.getSubtitle(subUrl);
+    if (cachedText !== null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setSubtitleCues(parseSubtitleText(cachedText));
+      return;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     (async () => {
       try {
-        const response = await fetch(proxyUrl(selectedSubtitle.url, selectedSubtitle.headers), { signal: controller.signal });
+        const response = await fetch(subUrl, { signal: controller.signal });
         if (!response.ok) throw new Error('Subtitle tidak tersedia.');
         const text = await response.text();
+        episodePreloadStore.setSubtitle(subUrl, text);
         if (!controller.signal.aborted) setSubtitleCues(parseSubtitleText(text));
       } catch {
         if (!controller.signal.aborted) setNotice('Subtitle gagal dimuat. Video tetap dapat diputar.');
@@ -354,20 +511,130 @@ function PlayerSession({
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selectedSubtitle]);
 
-  // A cross-origin iframe exposes page load, not playback health.
+  // Stage A: immediately prefetch next episode (+ upcoming episode) source metadata without waiting for current video buffers.
+  useEffect(() => {
+    if (isLive || nextEpisode?.id == null || String(nextEpisode.id) === String(episode?.id)) {
+      return;
+    }
+    let cancelled = false;
+    prefetchEpisodeCatalogSource(video, nextEpisode)
+      .then(() => {
+        if (cancelled || upcomingEpisode?.id == null || String(upcomingEpisode.id) === String(nextEpisode.id)) return;
+        return prefetchEpisodeCatalogSource(video, upcomingEpisode);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isLive, video, episode?.id, nextEpisode, upcomingEpisode]);
+
+  // Stage B: once current episode is ready, pre-buffer the next episode into the standby <video> slot (or warm HLS manifest).
+  useEffect(() => {
+    if (isLive || loadedKey !== currentKey || !currentReady || nextEpisode?.id == null || String(nextEpisode.id) === String(episode?.id)) {
+      return;
+    }
+    let cancelled = false;
+    const mediaAbort = new AbortController();
+    (async () => {
+      try {
+        const data = await prefetchEpisodeCatalogSource(video, nextEpisode);
+        if (cancelled || !data?.streams?.length) return;
+
+        const ordered = orderStreams(data.streams);
+        const hevcSupported = (browserSupportsHevc(videoRef.current) && !hevcDecodeFailed.current);
+        const picked = pickInitialStream(ordered, {
+          preference: qualityPreference.current,
+          hevcSupported,
+          connection: navigator.connection,
+          isLive: false,
+        });
+        if (!picked?.stream || cancelled) return;
+
+        const preferredSub =
+          data.subtitles?.find((sub) => /indonesia|\b(id|ina)\b/i.test(sub.name)) ||
+          data.subtitles?.[0] ||
+          null;
+        if (preferredSub) {
+          const subUrl = proxyUrl(preferredSub.url, preferredSub.headers);
+          if (episodePreloadStore.getSubtitle(subUrl) === null) {
+            fetch(subUrl, { signal: mediaAbort.signal })
+              .then((res) => (res.ok ? res.text() : ''))
+              .then((text) => { if (text) episodePreloadStore.setSubtitle(subUrl, text); })
+              .catch(() => {});
+          }
+        }
+
+        const nextKey = episodeCacheKey(video.modelId, video.id, nextEpisode.id);
+        const nextPlayUrl = proxyUrl(picked.stream.url, picked.stream.headers);
+        if (shouldPreloadVideoMedia(picked.stream)) {
+          const standbySlot = 1 - activeSlot;
+          const standbyEl = slotRefs.current[standbySlot];
+          if (!standbyEl || document.pictureInPictureElement || videoRef.current?.webkitDisplayingFullscreen) {
+            return;
+          }
+          if (
+            preloadedMediaRef.current?.slot === standbySlot &&
+            preloadedMediaRef.current?.playUrl === nextPlayUrl
+          ) {
+            return;
+          }
+          releasePreloadedMedia();
+          standbyEl.pause();
+          standbyEl.preload = 'auto';
+          standbyEl.muted = true;
+          standbyEl.playsInline = true;
+          const onReady = () => {
+            if (preloadedMediaRef.current?.video === standbyEl) {
+              preloadedMediaRef.current.ready = true;
+            }
+          };
+          standbyEl.addEventListener('loadeddata', onReady, { once: true });
+          standbyEl.addEventListener('canplay', onReady, { once: true });
+          standbyEl.src = nextPlayUrl;
+          standbyEl.load();
+          preloadedMediaRef.current = {
+            slot: standbySlot,
+            key: nextKey,
+            playUrl: nextPlayUrl,
+            video: standbyEl,
+            ready: false,
+            cleanup: () => {
+              standbyEl.removeEventListener('loadeddata', onReady);
+              standbyEl.removeEventListener('canplay', onReady);
+            },
+          };
+        } else if (shouldWarmHlsManifest(picked.stream)) {
+          fetch(nextPlayUrl, { signal: mediaAbort.signal }).catch(() => {});
+        }
+      } catch {
+        // Speculative background preload failures are silent
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      mediaAbort.abort();
+    };
+  }, [currentReady, currentKey, loadedKey, isLive, video, episode?.id, nextEpisode, activeSlot, releasePreloadedMedia]);
+
+  // A cross-origin iframe exposes page load, not playback health; failover when unreachable.
   useEffect(() => {
     if (!selectedStream || !isIframe) return;
+    const current = canonicalStream(selectedStream);
+    const hasFallback = iframeStreams.some((s) => s !== current && !failedStreams.current.has(s));
+    const timeoutMs = hasFallback ? IFRAME_FAILOVER_TIMEOUT : LIVE_START_TIMEOUT;
     const timer = setTimeout(() => {
       if (loadedIframeUrl.current === selectedStream.url) return;
-      setLoading(false);
-      setNotice('Pemutar eksternal belum merespons. Coba sumber lain atau tekan Coba Lagi.');
-    }, LIVE_START_TIMEOUT);
+      onIframeTimeout();
+    }, timeoutMs);
     return () => clearTimeout(timer);
-  }, [selectedStream, isIframe]);
+  }, [selectedStream, isIframe, iframeRetryKey, iframeStreams]);
 
   const chooseQuality = (source, automatic = false) => {
+    promotedSlotRef.current = null;
     if (!automatic) {
-      qualityPreference.current = { ...qualityPreference.current, mode: 'manual', height: sourceResolution(source), url: source.url };
+      qualityPreference.current = { mode: 'manual', height: sourceResolution(source), name: source.name };
+      if (!isLive) saveWatchPreference('quality', qualityPreference.current);
       setAutoQuality(false);
     }
     const current = canonicalStream(selectedStream);
@@ -422,8 +689,11 @@ function PlayerSession({
   }, []);
 
   useEffect(() => {
-    if (!selectedStream || isIframe || !videoRef.current) return;
-    const videoEl = videoRef.current;
+    // Episode props arrive one render before their sources. Only attach the
+    // matching selection to the slot committed for this render.
+    if (loadedKey !== currentKey || !selectedStream || isIframe) return;
+    const videoEl = slotRefs.current[activeSlot];
+    if (!videoEl) return;
     const audioEl = audioRef.current;
     let disposed = false;
     let failed = false;
@@ -459,6 +729,7 @@ function PlayerSession({
     };
     const recoverInterruptedSource = () => {
       if (disposed || failed || isLive || navigator.onLine === false) return false;
+      promotedSlotRef.current = null;
       const original = canonicalStream(selectedStream);
       const key = `${original?.url || ''}:${sourceResolution(original)}`;
       const now = Date.now();
@@ -519,9 +790,32 @@ function PlayerSession({
       }
     };
     listen(videoEl, 'loadedmetadata', restorePosition);
+    if (selectedStream.allowLowerQualities && !isTranscodedMedia) {
+      const readSize = () => {
+        if (videoEl.videoWidth && videoEl.videoHeight) {
+          setNativeSize({ url: selectedStream.url, width: videoEl.videoWidth, height: videoEl.videoHeight });
+          const preference = qualityPreference.current;
+          const lower = preference?.mode === 'manual' && streams.length === 1 &&
+            lowerQualityStream(selectedStream, preference.height, videoEl.videoWidth, videoEl.videoHeight);
+          if (lower && !failedStreams.current.size) {
+            failed = true;
+            resumePositionRef.current = savedPos;
+            setAutoQuality(false);
+            setSelectedStream(lower);
+          }
+        }
+      };
+      listen(videoEl, 'loadedmetadata', readSize);
+      if (promotedSlotRef.current?.slot === activeSlot) readSize();
+    }
     listen(videoEl, 'canplay', () => {
       if (disposed || failed) return;
       ready = true;
+      if (warmSwitchTimerRef.current) {
+        clearTimeout(warmSwitchTimerRef.current);
+        warmSwitchTimerRef.current = null;
+      }
+      setCurrentReady(true);
       setLoading(false);
       setBuffering(false);
       restorePosition();
@@ -533,6 +827,11 @@ function PlayerSession({
       autoplayBlocked = false;
       resumePausedRef.current = false;
       lastProgress = Date.now();
+      if (warmSwitchTimerRef.current) {
+        clearTimeout(warmSwitchTimerRef.current);
+        warmSwitchTimerRef.current = null;
+      }
+      setCurrentReady(true);
       setLoading(false);
       setBuffering(false);
       setNotice('');
@@ -546,6 +845,7 @@ function PlayerSession({
     listen(videoEl, 'pause', () => { setBuffering(false); });
     const fallbackHevc = () => {
       if (disposed || failed || isTranscodedMedia || !isHevcSource(selectedStream)) return false;
+      promotedSlotRef.current = null;
       hevcDecodeFailed.current = true;
       const original = canonicalStream(selectedStream);
       // Keep the selected resolution whenever a transcode worker is available.
@@ -620,6 +920,15 @@ function PlayerSession({
     const kind = streamKind(selectedStream);
     const sessionId = isTranscodedHls ? createHlsSessionId() : undefined;
     const playUrl = proxyUrl(selectedStream.url, streamHeaders, sessionId);
+    const isPromotedStandby =
+      kind === 'file' &&
+      promotedSlotRef.current?.slot === activeSlot &&
+      promotedSlotRef.current?.playUrl === playUrl &&
+      videoEl.getAttribute('src') === playUrl;
+
+    if (!isPromotedStandby && preloadedMediaRef.current?.playUrl === playUrl) {
+      releasePreloadedMedia();
+    }
     if (isTranscodedHls) {
       seekOffsetRef.current = 0;
       const sessionUrl = '/api/transcode/session?' + new URLSearchParams({ sid: sessionId });
@@ -728,6 +1037,22 @@ function PlayerSession({
       } else {
         fail('Browser ini belum mendukung HLS. Coba browser lain.', 'unsupported');
       }
+    } else if (isPromotedStandby) {
+      if (Number.isFinite(videoEl.duration)) {
+        setDuration(videoEl.duration);
+      }
+      if (!failed && videoEl.readyState >= 2) {
+        ready = true;
+        if (warmSwitchTimerRef.current) {
+          clearTimeout(warmSwitchTimerRef.current);
+          warmSwitchTimerRef.current = null;
+        }
+        setCurrentReady(true);
+        setLoading(false);
+        setBuffering(false);
+        restorePosition();
+      }
+      if (!resumePausedRef.current) play();
     } else {
       videoEl.src = playUrl;
       videoEl.load();
@@ -750,7 +1075,7 @@ function PlayerSession({
         media.load();
       }
     };
-  }, [selectedStream, streams, isIframe, isLive, video.id, episode?.id]);
+  }, [selectedStream, streams, currentKey, loadedKey, isIframe, isLive, video.id, episode?.id, activeSlot, releasePreloadedMedia]);
 
   useEffect(() => {
     for (const media of [videoRef.current, audioRef.current]) {
@@ -758,10 +1083,23 @@ function PlayerSession({
     }
   }, [playbackSpeed]);
 
-  useEffect(() => () => {
-    clearTimeout(hideControlsTimer.current);
-    clearTimeout(episodeBannerTimer.current);
-  }, []);
+  useEffect(() => {
+    const slots = slotRefs.current;
+    const audioEl = audioRef.current;
+    return () => {
+      clearTimeout(hideControlsTimer.current);
+      clearTimeout(episodeBannerTimer.current);
+      clearTimeout(warmSwitchTimerRef.current);
+      clearTimeout(iframeNoticeTimerRef.current);
+      releasePreloadedMedia();
+      for (const media of [...slots, audioEl]) {
+        if (!media) continue;
+        media.pause();
+        media.removeAttribute('src');
+        media.load();
+      }
+    };
+  }, [releasePreloadedMedia]);
 
 
   // Sync Subtitle Cues with Video Time (and sync audio for DASH/Bstation)
@@ -839,6 +1177,11 @@ function PlayerSession({
       : (Number.isFinite(duration) && duration > 30 ? duration : (knownDuration || duration || 0)));
 
   const displayedTime = Math.max(0, currentTime);
+  const nativeStream = streams.length === 1 ? streams[0] : null;
+  const shortEdge = nativeStream?.allowLowerQualities && nativeSize?.url === nativeStream.url
+    ? Math.min(nativeSize.width, nativeSize.height) : 0;
+  const lowerQualities = [720, 480, 360].filter((size) => size < shortEdge);
+  const activeVersion = audioVersions.find((version) => String(version.id) === String(video.id));
   const progressPercent = effectiveDuration > 0 ? Math.min(100, (displayedTime / effectiveDuration) * 100) : 0;
 
   const handleSeek = (val) => {
@@ -1047,6 +1390,7 @@ function PlayerSession({
   }, []);
 
   return (
+    <>
     <div
       ref={containerRef}
       onMouseMove={resetHideTimer}
@@ -1055,82 +1399,119 @@ function PlayerSession({
         if (showSubtitleMenu) setShowSubtitleMenu(false);
         if (showSettingsMenu) setShowSettingsMenu(false);
       }}
-      className="player-inline relative w-full aspect-video bg-black overflow-hidden select-none [&:fullscreen]:aspect-auto [&:fullscreen]:h-full [&:fullscreen]:w-full"
+      className="player-inline relative w-full aspect-video bg-black overflow-hidden select-none [container-type:inline-size] [&:fullscreen]:aspect-auto [&:fullscreen]:h-full [&:fullscreen]:w-full"
     >
       {/* Video or Iframe Player */}
       {isIframe ? (
         <iframe
+          key={`${selectedStream.url}:${iframeRetryKey}`}
           title="Pemutar video eksternal"
           src={selectedStream.url}
           className="w-full h-full border-0 z-0 bg-black"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowFullScreen
+          onError={() => switchToNextIframeServer('error')}
           onLoad={() => {
             loadedIframeUrl.current = selectedStream.url;
             setLoading(false);
+            if (iframeNoticeTimerRef.current) clearTimeout(iframeNoticeTimerRef.current);
+            iframeNoticeTimerRef.current = setTimeout(() => setNotice(''), 3500);
           }}
         />
       ) : (
         <>
-          <video
-            ref={videoRef}
-            preload="auto"
-            className="w-full h-full object-contain cursor-pointer"
-            onClick={(e) => {
-              e.stopPropagation();
-              resetHideTimer();
-              togglePlay();
-            }}
-            onPlay={() => {
-              setIsPlaying(true);
-              setEnded(false);
-              resetHideTimer();
-              if (audioRef.current && selectedStream?.audioUrl && audioRef.current.paused) {
-                audioRef.current.play().catch(() => {});
-              }
-            }}
-            onPause={() => {
-              setIsPlaying(false);
-              setShowControls(true);
-              if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
-              if (audioRef.current && selectedStream?.audioUrl && !audioRef.current.paused) {
-                audioRef.current.pause();
-              }
-            }}
-            onSeeking={() => {
-              if (audioRef.current && selectedStream?.audioUrl && videoRef.current) {
-                audioRef.current.currentTime = videoRef.current.currentTime;
-              }
-            }}
-            onSeeked={() => {
-              if (audioRef.current && selectedStream?.audioUrl && videoRef.current) {
-                audioRef.current.currentTime = videoRef.current.currentTime;
-              }
-            }}
-            onWaiting={() => setBuffering(true)}
-            onPlaying={() => {
-              setBuffering(false);
-              if (audioRef.current && selectedStream?.audioUrl && audioRef.current.paused) {
-                audioRef.current.play().catch(() => {});
-              }
-            }}
-            onTimeUpdate={handleTimeUpdate}
-            onDurationChange={(e) => setDuration(Number.isFinite(e.target.duration) ? e.target.duration : 0)}
-            onEnded={() => {
-              setIsPlaying(false);
-              setEnded(true);
-              if (audioRef.current) {
-                audioRef.current.pause();
-                audioRef.current.currentTime = 0;
-              }
-              if (!isLive && autoNext && onNextEpisode) {
-                onNextEpisode();
-              }
-            }}
-            playsInline
-            webkit-playsinline="true"
-            x5-playsinline="true"
-          />
+          {(!isLive && episode?.id != null ? [0, 1] : [activeSlot]).map((slotIdx) => {
+            const isSlotActive = slotIdx === activeSlot;
+            return (
+              <video
+                key={slotIdx}
+                ref={(el) => {
+                  slotRefs.current[slotIdx] = el;
+                  if (slotIdx === activeSlotRef.current) {
+                    videoRef.current = el;
+                  }
+                }}
+                preload="auto"
+                tabIndex={isSlotActive ? undefined : -1}
+                aria-hidden={isSlotActive ? undefined : true}
+                className={
+                  isSlotActive
+                    ? 'relative z-[1] w-full h-full object-contain cursor-pointer'
+                    : 'absolute inset-0 z-0 w-full h-full object-contain opacity-0 pointer-events-none'
+                }
+                onClick={(e) => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  e.stopPropagation();
+                  resetHideTimer();
+                  togglePlay();
+                }}
+                onPlay={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setIsPlaying(true);
+                  setEnded(false);
+                  resetHideTimer();
+                  if (audioRef.current && selectedStream?.audioUrl && audioRef.current.paused) {
+                    audioRef.current.play().catch(() => {});
+                  }
+                }}
+                onPause={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setIsPlaying(false);
+                  setShowControls(true);
+                  if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+                  if (audioRef.current && selectedStream?.audioUrl && !audioRef.current.paused) {
+                    audioRef.current.pause();
+                  }
+                }}
+                onSeeking={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  if (audioRef.current && selectedStream?.audioUrl && videoRef.current) {
+                    audioRef.current.currentTime = videoRef.current.currentTime;
+                  }
+                }}
+                onSeeked={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  if (audioRef.current && selectedStream?.audioUrl && videoRef.current) {
+                    audioRef.current.currentTime = videoRef.current.currentTime;
+                  }
+                }}
+                onWaiting={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setBuffering(true);
+                }}
+                onPlaying={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setBuffering(false);
+                  if (audioRef.current && selectedStream?.audioUrl && audioRef.current.paused) {
+                    audioRef.current.play().catch(() => {});
+                  }
+                }}
+                onTimeUpdate={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  handleTimeUpdate();
+                }}
+                onDurationChange={(e) => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setDuration(Number.isFinite(e.target.duration) ? e.target.duration : 0);
+                }}
+                onEnded={() => {
+                  if (slotIdx !== activeSlotRef.current) return;
+                  setIsPlaying(false);
+                  setEnded(true);
+                  if (audioRef.current) {
+                    audioRef.current.pause();
+                    audioRef.current.currentTime = 0;
+                  }
+                  if (!isLive && autoNext && onNextEpisode) {
+                    onNextEpisode();
+                  }
+                }}
+                playsInline
+                webkit-playsinline="true"
+                x5-playsinline="true"
+              />
+            );
+          })}
           {/* Synchronized Audio Track for Separate Streams (e.g. Bstation DASH) */}
           <audio
             ref={audioRef}
@@ -1141,9 +1522,14 @@ function PlayerSession({
       )}
 
       {notice && !error && (
-        <div role="status" className="absolute top-3 left-3 right-3 z-20 rounded-lg bg-black/85 p-3 text-xs text-white">
-          {notice}
-          {isIframe && <button className="ml-3 underline" onClick={onRetry}>Coba Lagi</button>}
+        <div role="status" className="absolute top-3 left-3 right-3 z-20 rounded-lg bg-black/85 p-3 text-xs text-white flex flex-wrap items-center gap-2">
+          <span>{notice}</span>
+          {isIframe && iframeStreams.length > 1 && (
+            <button type="button" className="underline font-semibold text-white" onClick={() => switchToNextIframeServer('manual')}>
+              Ganti Server
+            </button>
+          )}
+          {isIframe && <button type="button" className="underline" onClick={onRetry}>Coba Lagi</button>}
         </div>
       )}
 
@@ -1208,36 +1594,6 @@ function PlayerSession({
                   Kembali
                 </button>
               </div>
-              {/* Rekomendasi Film Populer Gratis / Langsung Putar */}
-              <div className="mt-5 pt-4 border-t border-white/10 w-full max-w-md text-left">
-                <p className="text-xs font-semibold text-gray-300 mb-2 flex items-center gap-1.5">
-                  <Film className="w-3.5 h-3.5 text-[#e50914]" />
-                  <span>Rekomendasi Film yang Tersedia Langsung:</span>
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {RECOMMENDED_MOVIES.map((mov) => (
-                    <a
-                      key={mov.id}
-                      href={`/watch?model_id=Moviebox&id=${mov.id}&title=${encodeURIComponent(mov.title)}&type=movie`}
-                      className="flex items-center gap-2 p-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/5 hover:border-white/20 transition-all group"
-                    >
-                      <div className="w-6 h-8 rounded bg-[#1c2132] overflow-hidden shrink-0">
-                        <img
-                          src={mov.poster}
-                          alt={mov.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-white/90 group-hover:text-white truncate">
-                          {mov.title}
-                        </p>
-                        <span className="text-[9px] text-green-400 font-medium">Bisa Diputar</span>
-                      </div>
-                    </a>
-                  ))}
-                </div>
-              </div>
             </>
           )}
         </div>
@@ -1291,7 +1647,7 @@ function PlayerSession({
 
       {/* Player Chrome Controls Overlay */}
       <div
-        className={`absolute inset-0 flex flex-col justify-between pointer-events-none transition-opacity duration-300 ${
+        className={`absolute inset-0 z-[2] flex flex-col justify-between pointer-events-none transition-opacity duration-300 ${
           showControls ? 'opacity-100' : 'opacity-0'
         }`}
       >
@@ -1414,6 +1770,7 @@ function PlayerSession({
                 <div className="max-h-60 overflow-y-auto py-1 space-y-0.5">
                   <button
                     onClick={() => {
+                      saveWatchPreference('caption', false);
                       setSelectedSubtitle(null); setSubtitleCues([]); setCurrentSubtitleText(''); setSubtitleDelay(0);
                       setShowSubtitleMenu(false);
                     }}
@@ -1434,6 +1791,7 @@ function PlayerSession({
                       <button
                         key={idx}
                         onClick={() => {
+                          saveWatchPreference('caption', sub.name);
                           setSelectedSubtitle(sub); setSubtitleCues([]); setCurrentSubtitleText('');
                           setSubtitleDelay(getSubtitleDelay(video.id, episode?.id, sub.name));
                           setShowSubtitleMenu(false);
@@ -1457,7 +1815,7 @@ function PlayerSession({
 
             {/* Settings Pop-up Menu */}
             {showSettingsMenu && (
-              <div className="absolute right-4 sm:right-14 bottom-14 w-60 bg-[#12151f]/95 border border-white/10 rounded-xl shadow-2xl p-2 z-50">
+              <div className={`absolute right-4 sm:right-14 bottom-14 w-60 overflow-y-auto bg-[#12151f]/95 border border-white/10 rounded-xl shadow-2xl p-2 z-50 ${isFullscreen ? 'max-h-[calc(100dvh-3.5rem)]' : 'max-h-[calc(56.25cqw-3.5rem)]'}`}>
                 {settingsTab === 'main' && (
                   <div className="space-y-1">
                     <p className="text-xs font-semibold text-gray-300 px-3 py-1.5 border-b border-white/10">
@@ -1465,8 +1823,9 @@ function PlayerSession({
                     </p>
 
                     {/* Quality Row */}
-                    {streams.length > 1 && (
+                    {streams.length > 0 && (
                       <button
+                        disabled={streams.length === 1 && !lowerQualities.length}
                         onClick={() => setSettingsTab('quality')}
                         className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-gray-200 hover:bg-white/10 transition-colors"
                       >
@@ -1476,12 +1835,29 @@ function PlayerSession({
                         </div>
                         <div className="flex items-center gap-1.5 text-gray-400 min-w-0">
                           <span className="text-xs font-medium text-gray-300 truncate max-w-[120px]">
-                            {autoQuality
+                            {nativeStream && !isTranscodedStream ? (shortEdge ? `Asli (${shortEdge}p)` : 'Kualitas sumber') : autoQuality
                               ? `Auto (${selectedStream?.name || ''})`
                               : selectedStream?.name}
                           </span>
-                          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                          {(streams.length > 1 || lowerQualities.length > 0) && <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
                         </div>
+                      </button>
+                    )}
+
+                    {!isLive && (
+                      <button disabled={audioVersions.length < 2} onClick={() => setSettingsTab('audio')}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs text-gray-200 enabled:hover:bg-white/10">
+                        <span className="flex items-center gap-2"><Volume2 className="w-4 h-4" />Bahasa audio</span>
+                        <span className="flex items-center gap-1 text-gray-400 truncate">
+                          {dubUnavailable ? 'Dubbing belum tersedia' : activeVersion?.name || 'Bawaan video'}
+                          {audioVersions.length > 1 && <ChevronRight className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+                    )}
+                    {subtitleVersions.length > 1 && (
+                      <button onClick={() => setSettingsTab('subtitle-version')}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs text-gray-200 hover:bg-white/10">
+                        Bahasa subtitle <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     )}
 
@@ -1504,6 +1880,24 @@ function PlayerSession({
                   </div>
                 )}
 
+                {(settingsTab === 'audio' || settingsTab === 'subtitle-version') && (
+                  <div className="max-h-52 overflow-y-auto">
+                    <button onClick={() => setSettingsTab('main')} className="flex items-center gap-2 px-3 py-2 text-xs">
+                      <ChevronLeft className="w-4 h-4" />{settingsTab === 'audio' ? 'Bahasa audio' : 'Bahasa subtitle'}
+                    </button>
+                    {(settingsTab === 'audio' ? audioVersions : subtitleVersions).map((version) => (
+                      <button key={version.id} disabled={String(version.id) === String(video.id)}
+                        onClick={() => {
+                          setShowSettingsMenu(false);
+                          onAudioVersion?.(version, displayedTime, effectiveDuration);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-white/10">
+                        {version.name}{String(version.id) === String(video.id) && <Check className="w-4 h-4" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {settingsTab === 'quality' && (
                   <div>
                     <button
@@ -1514,9 +1908,10 @@ function PlayerSession({
                       <span>Kualitas Video</span>
                     </button>
                     <div className="max-h-56 overflow-y-auto py-1 space-y-0.5">
-                      <button
+                      {streams.length > 1 && <button
                         onClick={() => {
-                          qualityPreference.current.mode = 'auto';
+                          qualityPreference.current = { mode: 'auto' };
+                          if (!isLive) saveWatchPreference('quality', qualityPreference.current);
                           setAutoQuality(true);
                           qualityHealth.current = { changedAt: Date.now(), stableSince: Date.now(), waitingSince: 0 };
                           setShowSettingsMenu(false);
@@ -1529,9 +1924,9 @@ function PlayerSession({
                           <span>Auto</span>
                         </div>
                         <span className="text-[10px] text-gray-400 font-mono">Adaptif</span>
-                      </button>
+                      </button>}
                       {streams.map((st, idx) => {
-                        const isSelected = !autoQuality && canonicalStream(selectedStream) === st;
+                        const isSelected = (nativeStream || !autoQuality) && canonicalStream(selectedStream) === st;
                         return (
                           <button
                             key={idx}
@@ -1550,12 +1945,24 @@ function PlayerSession({
                               <div className="w-4 h-4 flex items-center justify-center shrink-0">
                                 {isSelected && <Check className="w-4 h-4 text-white" />}
                               </div>
-                              <span className="truncate text-left">{st.name}</span>
+                              <span className="truncate text-left">{shortEdge ? `Asli (${shortEdge}p)` : st.name}</span>
                             </div>
 
                           </button>
                         );
                       })}
+                      {lowerQualities.map((size) => (
+                        <button key={size} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-white/10"
+                          onClick={() => {
+                            if (selectedStream?.resolution !== size || !isTranscodedStream) {
+                              chooseQuality(lowerQualityStream(nativeStream, size, nativeSize.width, nativeSize.height));
+                            }
+                            setShowSettingsMenu(false);
+                            setSettingsTab('main');
+                          }}>
+                          {size}p{isTranscodedStream && selectedStream?.resolution === size && <Check className="w-4 h-4" />}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1830,5 +2237,42 @@ function PlayerSession({
 
       </div>
     </div>
+    {isIframe && iframeStreams.length > 1 && (
+      <div className="bg-[#131622] border-t border-white/10 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-xs font-medium text-gray-400 mr-1">Server:</span>
+          {iframeStreams.map((stream) => {
+            const active = canonicalStream(selectedStream)?.url === stream.url;
+            const failed = failedIframeUrls.includes(stream.url);
+            return (
+              <button
+                key={stream.url}
+                type="button"
+                disabled={active}
+                onClick={() => selectIframeServer(stream)}
+                className={`px-2.5 py-1 rounded-lg text-xs transition-colors border ${
+                  active
+                    ? 'bg-[#e50914] text-white border-[#e50914] font-semibold cursor-default'
+                    : failed
+                    ? 'bg-[#181c2b] text-gray-500 border-white/5 line-through hover:text-gray-300'
+                    : 'bg-[#181c2b] text-white/90 hover:text-white border-white/10 hover:border-white/25 font-medium'
+                }`}
+              >
+                {stream.name}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => switchToNextIframeServer('manual')}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/10 text-gray-200 border border-white/10 transition-colors"
+        >
+          <RotateCw className="w-3.5 h-3.5" />
+          <span>Ganti Server</span>
+        </button>
+      </div>
+    )}
+    </>
   );
 }

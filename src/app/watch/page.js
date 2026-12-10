@@ -1,10 +1,12 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState, useRef } from 'react';
+import { Suspense, useEffect, useEffectEvent, useMemo, useState, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
 import VideoPlayer from '@/components/VideoPlayer';
 import { buildWatchUrl } from '@/lib/watch';
+import { getWatchPreference, saveProgress, saveWatchPreference } from '@/lib/storage';
+import { prefetchEpisodeCatalogSource } from '@/lib/episode-preload';
 import { fetchJson } from '@/lib/http';
 import { nextAvailableChannel } from '@/lib/playback';
 import {
@@ -83,12 +85,14 @@ function WatchContent() {
   const [playbackState, setPlaybackState] = useState(null);
 
   const [detailResult, setDetailResult] = useState(null);
+  const [dubResult, setDubResult] = useState(null);
   const detailKey = `${modelId}:${id}`;
   const detail = detailResult?.key === detailKey ? detailResult.data : null;
   const loadingDetail = !isLive && detailResult?.key !== detailKey;
   const detailError = detailResult?.key === detailKey ? detailResult.error : null;
   const [descExpanded, setDescExpanded] = useState(false);
   const [seasonSelection, setSeasonSelection] = useState(null);
+  const [localEpisode, setLocalEpisode] = useState(null);
 
   const isNavigatingEpisodeRef = useRef(false);
   const isBackingRef = useRef(false);
@@ -193,6 +197,20 @@ function WatchContent() {
 
   const seasons = useMemo(() => (Array.isArray(detail?.seasons) ? detail.seasons : []), [detail]);
   const versions = useMemo(() => (Array.isArray(detail?.versions) ? detail.versions : []), [detail]);
+  const subtitleVersions = detail?.subtitleVersions;
+  const audioVersions = dubResult?.key === detailKey ? dubResult.versions : versions;
+  const sidebarVersions = subtitleVersions || versions;
+
+  useEffect(() => {
+    if (!detail || modelId.toLowerCase() !== 'pinedrama') return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ model_id: modelId, id, view: 'audio' });
+    fetchJson(`/api/catalog/detail?${params}`, { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted && Array.isArray(data)) setDubResult({ key: detailKey, versions: data });
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [detail, detailKey, id, modelId]);
 
   const allEpisodes = useMemo(
     () =>
@@ -202,52 +220,81 @@ function WatchContent() {
     [seasons]
   );
 
-  const urlEpisode = useMemo(() => {
-    if (!episodeId) return null;
+  const hasLocalEpisode =
+    localEpisode?.key === detailKey &&
+    localEpisode?.baseUrlEpisodeId === episodeId &&
+    Boolean(localEpisode?.episode?.id);
+  const activeEpisodeId = hasLocalEpisode ? String(localEpisode.episode.id) : episodeId;
 
-    const match = allEpisodes.find((ep) => String(ep.id) === String(episodeId));
+  const urlEpisode = useMemo(() => {
+    if (!activeEpisodeId) return null;
+
+    const match = allEpisodes.find((ep) => String(ep.id) === String(activeEpisodeId));
     if (match) return match;
 
+    if (hasLocalEpisode) {
+      return localEpisode.episode;
+    }
+
     return {
-      id: episodeId,
+      id: activeEpisodeId,
       num: fallbackEpNum,
       title: '',
       seasonName: fallbackSeason,
     };
-  }, [episodeId, allEpisodes, fallbackEpNum, fallbackSeason]);
+  }, [activeEpisodeId, allEpisodes, hasLocalEpisode, localEpisode, fallbackEpNum, fallbackSeason]);
 
   const displayEpisode = urlEpisode || allEpisodes[0] || null;
 
-  const matchedSeasonIdx = seasons.findIndex((season) => season.episodes?.some((ep) => String(ep.id) === String(episodeId)));
+  const matchedSeasonIdx = seasons.findIndex((season) => season.episodes?.some((ep) => String(ep.id) === String(activeEpisodeId)));
   const selectedSeasonIdx = seasonSelection?.key === detailKey ? seasonSelection.index : Math.max(0, matchedSeasonIdx);
 
   const currentIndex = displayEpisode
     ? allEpisodes.findIndex((ep) => String(ep.id) === String(displayEpisode.id))
     : -1;
   const nextEpisode = currentIndex >= 0 ? allEpisodes[currentIndex + 1] || null : null;
+  const upcomingEpisode = currentIndex >= 0 ? allEpisodes[currentIndex + 2] || null : null;
 
   const navigateToEpisode = (ep) => {
     if (isNavigatingEpisodeRef.current || String(ep.id) === String(displayEpisode?.id)) return;
     isNavigatingEpisodeRef.current = true;
     setSeasonSelection(null);
-    const params = new URLSearchParams(searchParams.toString());
-    params.set('episode_id', String(ep.id));
-    if (ep.num) params.set('ep', String(ep.num));
-    else params.delete('ep');
-    if (ep.seasonName) params.set('season', ep.seasonName);
-    else params.delete('season');
-    router.replace(`/watch?${params.toString()}`, { scroll: false });
-    if (typeof window !== 'undefined' && !(document.fullscreenElement || document.webkitFullscreenElement)) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    setLocalEpisode({
+      key: detailKey,
+      baseUrlEpisodeId: episodeId,
+      episode: ep,
+    });
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      params.set('episode_id', String(ep.id));
+      if (ep.num) params.set('ep', String(ep.num));
+      else params.delete('ep');
+      if (ep.seasonName) params.set('season', ep.seasonName);
+      else params.delete('season');
+      window.history.replaceState(window.history.state, '', `/watch?${params.toString()}`);
+      if (!(document.fullscreenElement || document.webkitFullscreenElement)) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
     setTimeout(() => {
       isNavigatingEpisodeRef.current = false;
-    }, 800);
+    }, 150);
   };
 
-  const navigateToVersion = (version) => {
+  const navigateToVersion = (version, position, duration, remember = true) => {
     if (!version || String(version.id) === String(id)) return;
+    if (remember) {
+      const group = getWatchPreference(`edition-group:${modelId}:${id}`) || id;
+      for (const item of [...audioVersions, ...(subtitleVersions || []), { id }]) {
+        saveWatchPreference(`edition-group:${modelId}:${item.id}`, group);
+        if (modelId.toLowerCase() === 'pinedrama') {
+          saveWatchPreference(`edition-group:${modelId}:${String(item.id).replace(/^(?:en|id|ru|pt|th|es):/i, '')}`, group);
+        }
+      }
+      saveWatchPreference(`edition:${modelId}:${group}`, String(version.id));
+    }
     const params = new URLSearchParams(searchParams.toString());
+    params.delete('language');
     params.set('id', String(version.id));
 
     if (isSeries && displayEpisode?.num) {
@@ -257,7 +304,9 @@ function WatchContent() {
         )
       );
       const seasonNumber = activeSeason?.season || 1;
-      params.set('episode_id', `${version.id}_${seasonNumber}_${displayEpisode.num}`);
+      params.set('episode_id', modelId.toLowerCase() === 'pinedrama'
+        ? `${version.language}:${displayEpisode.num}`
+        : `${version.id}_${seasonNumber}_${displayEpisode.num}`);
       params.set('ep', String(displayEpisode.num));
       params.set('season', activeSeason?.name || `Season ${seasonNumber}`);
     } else {
@@ -266,8 +315,23 @@ function WatchContent() {
       params.delete('season');
     }
 
+    if (Number.isFinite(position) && duration > 0) {
+      saveProgress(version.id, params.get('episode_id'), position, duration);
+    }
     router.replace(`/watch?${params.toString()}`, { scroll: false });
   };
+
+  const restoreEdition = useEffectEvent(() => {
+    if (modelId === 'PineDrama' && searchParams.get('language') === 'id') return;
+    const group = getWatchPreference(`edition-group:${modelId}:${id}`);
+    if (!group) return;
+    const saved = getWatchPreference(`edition:${modelId}:${group}`);
+    const match = [...audioVersions, ...(subtitleVersions || [])].find((item) => String(item.id) === saved);
+    if (match) navigateToVersion(match, undefined, undefined, false);
+  });
+  useEffect(() => {
+    if (detail) restoreEdition();
+  }, [detail, dubResult]);
 
   const handleBack = () => {
     if (isBackingRef.current) return;
@@ -388,10 +452,14 @@ function WatchContent() {
           <div className={`${hasSidebar ? 'w-full lg:w-[70%] xl:w-[72%] min-w-0 space-y-4' : 'w-full space-y-4'}`}>
             
             {/* Main Video Player */}
-            <div className="rounded-xl overflow-hidden border border-white/5 bg-black aspect-video w-full">
-              {loadingDetail && !episodeId && fallbackType !== 'movie' ? <div role="status" className="h-full flex items-center justify-center text-sm text-gray-300">Memuat informasi video...</div> : <VideoPlayer
+            <div className="rounded-xl overflow-hidden border border-white/5 bg-black w-full">
+              {loadingDetail && !episodeId && (fallbackType !== 'movie' || modelId.toLowerCase() === 'pinedrama') ? <div role="status" className="aspect-video w-full flex items-center justify-center text-sm text-gray-300">Memuat informasi video...</div> : <VideoPlayer
                 key={`${modelId}:${id}`}
                 video={playerVideo}
+                audioVersions={audioVersions}
+                dubUnavailable={dubResult?.key === detailKey && !audioVersions.some((version) => version.dub)}
+                subtitleVersions={subtitleVersions}
+                onAudioVersion={navigateToVersion}
                 episode={displayEpisode}
                 seasonName={displayEpisode?.seasonName || null}
                 onClose={handleBack}
@@ -409,6 +477,8 @@ function WatchContent() {
                   }
                 }}
                 onNextEpisode={nextEpisode ? () => navigateToEpisode(nextEpisode) : null}
+                nextEpisode={nextEpisode}
+                upcomingEpisode={upcomingEpisode}
               />}
             </div>
 
@@ -685,14 +755,14 @@ function WatchContent() {
               ) : (
                 /* SERIES EPISODES SIDEBAR */
                 <>
-                  {versions.length > 1 && (
+                  {sidebarVersions.length > 1 && (
                     <div className="rounded-xl border border-white/5 bg-[#131622] p-3 space-y-2">
                       <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400">
                         <Volume2 className="w-3.5 h-3.5 text-[#e50914]" />
-                        <span>Audio</span>
+                        <span>{subtitleVersions ? 'Bahasa subtitle' : 'Audio'}</span>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {versions.map((version) => {
+                        {sidebarVersions.map((version) => {
                           const isActiveVersion = String(version.id) === String(id);
                           return (
                             <button
@@ -763,6 +833,8 @@ function WatchContent() {
                         <div
                           key={ep.id}
                           ref={isActive ? activeEpisodeRef : null}
+                          onMouseEnter={!isActive ? () => prefetchEpisodeCatalogSource(playerVideo, ep).catch(() => {}) : undefined}
+                          onPointerDown={!isActive ? () => prefetchEpisodeCatalogSource(playerVideo, ep).catch(() => {}) : undefined}
                           onClick={() =>
                             navigateToEpisode({
                               ...ep,

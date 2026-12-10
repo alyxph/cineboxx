@@ -453,7 +453,14 @@ function HomeContent() {
           <div className="min-h-[300px] flex flex-col items-center justify-center text-center p-6 bg-[#131622] border border-white/5 rounded-xl">
             <Film className="w-12 h-12 text-gray-600 mb-3" />
             <h3 className="text-base font-bold text-white mb-1">Tidak Ada Film Ditemukan</h3>
-            <p className="text-xs text-gray-400">Silakan pilih kategori atau server lain.</p>
+            {hasMore && ((activeSourceId === 'PineDrama' && activeCategoryId === 'video_id') || activeSourceId === 'DubbIndo') ? (
+              <button type="button" onClick={handleLoadMore} disabled={loadingMore}
+                className="mt-2 text-sm text-gray-200 underline disabled:opacity-50">
+                {loadingMore ? 'Memuat...' : 'Periksa halaman berikutnya'}
+              </button>
+            ) : (
+              <p className="text-xs text-gray-400">Silakan pilih kategori atau server lain.</p>
+            )}
           </div>
         ) : (
           <>

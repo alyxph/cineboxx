@@ -22,7 +22,7 @@ async function mockApi(page, source, { channelDelay = 0, detail = { title: 'Test
     if (name === 'source') {
       const id = url.searchParams.get('id');
       requests.push(id);
-      response = await source(id, requests.length);
+      response = await source(id, requests.length, url.searchParams.get('episode_id'));
       if (response === null) return; // Deliberately leave the request pending for deadline tests.
     }
     await route.fulfill({ json: response });
@@ -35,6 +35,55 @@ const offline = { success: true, data: { streams: [] } };
 async function media(page) {
   await page.route('**/api/stream?**', (route) => route.fulfill({ status: 200, contentType: 'video/webm', body: fixture }));
 }
+
+test('episode switches keep the pending download and buffered video through the finale', async ({ page }) => {
+  const episodes = [1, 2, 3, 4].map((num) => ({ id: String(num), num, title: `Episode ${num}` }));
+  await mockApi(page, (_, __, id) => ({
+    success: true,
+    data: { streams: [{ url: `https://media.example/${id}.webm`, format: 'webm' }] },
+  }), { detail: { title: 'Drama', type: 'short_drama', seasons: [{ name: 'Drama', episodes }] } });
+  let releaseDownload;
+  const downloading = new Promise((resolve) => { releaseDownload = resolve; });
+  const requests = [];
+  await page.route('**/api/stream?**', async (route) => {
+    const url = new URL(route.request().url()).searchParams.get('url');
+    requests.push(url);
+    if (url.endsWith('/2.webm')) await downloading;
+    await route.fulfill({ contentType: 'video/webm', body: fixture });
+  });
+  await page.goto('/watch?model_id=Test&id=drama&type=short_drama');
+  const active = page.locator('video:not([aria-hidden])');
+  const standby = page.locator('video[aria-hidden]');
+  await expect.poll(() => active.evaluate((v) => v.readyState)).toBeGreaterThanOrEqual(2);
+  await page.getByTitle('Setelan (Kualitas & Kecepatan)').click();
+  await expect(page.getByText('Pengaturan', { exact: true })).toBeVisible();
+  await page.getByTitle('Setelan (Kualitas & Kecepatan)').click();
+  for (const num of [2, 3, 4]) {
+    const url = `https://media.example/${num}.webm`;
+    await expect.poll(() => requests.includes(url)).toBe(true);
+    if (num > 2) await expect.poll(() => standby.evaluate((v) => v.readyState)).toBeGreaterThanOrEqual(2);
+    const prepared = await standby.elementHandle();
+    const src = await prepared.getAttribute('src');
+    await prepared.evaluate((v) => {
+      v.dataset.emptied = '0';
+      v.addEventListener('emptied', () => { v.dataset.emptied = '1'; }, { once: true });
+    });
+    if (num === 3) {
+      await active.evaluate((v) => { v.currentTime = v.duration - 0.1; });
+    } else {
+      await page.getByTitle('Episode Berikutnya', { exact: true }).click();
+    }
+    await expect(page).toHaveURL(new RegExp(`episode_id=${num}`));
+    await expect(active).toHaveAttribute('src', src);
+    releaseDownload();
+    await expect.poll(() => prepared.evaluate((v) =>
+      v.isConnected && !v.hasAttribute('aria-hidden') && !v.paused && v.currentTime > 0
+    )).toBe(true);
+    expect(await prepared.getAttribute('data-emptied')).toBe('0');
+    expect(requests.filter((value) => value === url)).toHaveLength(1);
+    await prepared.dispose();
+  }
+});
 
 test('offline TV shows the reason and automatically plays the next channel', async ({ page }) => {
   const errors = [];

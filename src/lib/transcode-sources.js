@@ -12,7 +12,7 @@ export const getStreamCodec = (stream) => {
 };
 
 // One entry per supplied quality; codec handling belongs to playback.
-export function movieboxQualities(streams, transcodeAllowed = true) {
+export function streamQualities(streams, transcodeAllowed = true) {
   const qualities = new Map();
   for (const stream of streams) {
     if (stream.headers?.['x-transcode']) continue;

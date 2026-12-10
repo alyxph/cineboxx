@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { hlsFixture } from '../helpers/hls-fixture.mjs';
-import { movieboxQualities } from '../../src/lib/transcode-sources.js';
+import { streamQualities } from '../../src/lib/transcode-sources.js';
 
 let fixture;
 test.beforeAll(async () => { fixture = await hlsFixture(); });
@@ -20,7 +20,7 @@ async function mockMovie(page, multipleQualities = false, downlink = 20) {
     const data = name === 'source' ? {
       // Provider duration is deliberately wrong: the probed duration must win.
       duration: 5400,
-      streams: movieboxQualities((multipleQualities ? [720, 480, 320] : [144]).map((height) => ({ name: `${height}p HEVC`, url: `${fixture.url}?quality=${height}` }))),
+      streams: streamQualities((multipleQualities ? [720, 480, 320] : [144]).map((height) => ({ name: `${height}p HEVC`, url: `${fixture.url}?quality=${height}` }))),
     } : { title: 'HEVC Test', seasons: [], genres: [] };
     return route.fulfill({ json: { success: true, data } });
   });
@@ -205,7 +205,7 @@ test('audio-only HEVC playback recovers automatically through HLS and retains po
 test('HEVC without an available worker stops cleanly instead of launching legacy transcodes', async ({ page }) => {
   await mockMovie(page);
   await page.route('**/api/catalog/source?**', (route) => route.fulfill({ json: { success: true, data: {
-    streams: movieboxQualities([{ name: '480p HEVC', url: fixture.url }], false),
+    streams: streamQualities([{ name: '480p HEVC', url: fixture.url }], false),
   } } }));
   await page.route('**/api/stream?**', (route) => route.fulfill({ contentType: 'video/mp4', body: 'unsupported codec' }));
   const transcodes = [];

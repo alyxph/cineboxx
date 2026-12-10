@@ -73,6 +73,54 @@ test('Oversized range requests like iOS Safari bytes=0-999999999 are clamped to 
   } finally { globalThis.fetch = original; }
 });
 
+test('206 Partial Content forwards ETag and Last-Modified for browser range caching', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3, 4]), {
+    status: 206,
+    headers: {
+      'Content-Range': 'bytes 0-3/1000',
+      'Content-Type': 'video/mp4',
+      ETag: '"abc123"',
+      'Last-Modified': 'Mon, 22 Dec 2025 01:34:17 GMT',
+    },
+  });
+  try {
+    const response = await GET(request('https://93.184.216.34/video.mp4', { headers: { Range: 'bytes=0-3' } }));
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('ETag'), '"abc123"');
+    assert.equal(response.headers.get('Last-Modified'), 'Mon, 22 Dec 2025 01:34:17 GMT');
+  } finally { globalThis.fetch = original; }
+});
+
+test('206 Partial Content streams directly when upstream provides Content-Length', async () => {
+  const original = globalThis.fetch;
+  const streamBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([10, 20]));
+      controller.enqueue(new Uint8Array([30, 40]));
+      controller.close();
+    },
+  });
+  globalThis.fetch = async () => new Response(streamBody, {
+    status: 206,
+    headers: {
+      'Content-Range': 'bytes 0-3/1000',
+      'Content-Type': 'video/mp4',
+      'Content-Length': '4',
+      ETag: '"stream-etag"',
+      'Last-Modified': 'Mon, 22 Dec 2025 01:34:17 GMT',
+    },
+  });
+  try {
+    const response = await GET(request('https://93.184.216.34/video.mp4', { headers: { Range: 'bytes=0-3' } }));
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Length'), '4');
+    assert.equal(response.headers.get('Content-Range'), 'bytes 0-3/1000');
+    assert.equal(response.headers.get('ETag'), '"stream-etag"');
+    assert.deepEqual(Array.from(new Uint8Array(await response.arrayBuffer())), [10, 20, 30, 40]);
+  } finally { globalThis.fetch = original; }
+});
+
 test('compressed media does not forward an incorrect compressed content length', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response('decompressed content', { headers: { 'Content-Encoding': 'gzip', 'Content-Length': '5' } });
