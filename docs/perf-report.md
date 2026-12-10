@@ -134,3 +134,59 @@ Tidak ada file atau dependensi yang dihapus.
   menghasilkannya.
 - Ukur image Docker pada host dengan daemon aktif sebelum mengubah cara
   menyalin `.next/` atau dependencies ke image runtime.
+
+## Perbaikan regresi katalog di Netlify — 10 Desember 2026
+
+Pemeriksaan langsung pada `https://cinebox-watch.netlify.app` membuktikan
+cache CDN mencampur respons katalog setelah optimasi caching. Contoh hasil
+sebelum perbaikan:
+
+| Request | Hasil yang diterima |
+|---|---|
+| Kategori NgeFilm21 | Kategori NgeFilm21, termasuk Live Streaming |
+| Kategori DubbIndo | Kategori NgeFilm21 yang sama, cache hit |
+| Kategori PineDrama | Kategori NgeFilm21 yang sama, cache hit |
+| Video DubbIndo halaman 1 | Video NgeFilm21, `currentPage: 1` |
+| Video DubbIndo halaman 2 | Video NgeFilm21 yang sama, `currentPage: 1`, cache hit |
+
+Header `Netlify-Vary` pada deployment hanya menyertakan query internal
+`__nextDataReq|_rsc`. Parameter `model_id`, `category_id`, `page`, `q`, `id`,
+dan `view` tidak ikut membedakan cache. Respons halaman 1 dipakai kembali
+untuk halaman berikutnya, lalu deduplikasi di beranda membuang semua film
+yang dianggap sudah tampil.
+
+Perbaikan:
+
+- Helper header katalog sekarang mengirim `Netlify-Vary: query`, sehingga
+  seluruh parameter URL membedakan respons cache. TTL dan cache provider
+  tetap dipertahankan. Respons error memakai variasi query yang sama dan
+  tetap `no-store`, sesuai [aturan variasi cache Netlify](https://docs.netlify.com/build/caching/caching-overview/#cache-key-variation).
+- Pergantian server membatalkan request kategori dan video sebelumnya,
+  membersihkan kategori lama, dan menerima pilihan terbaru tanpa lock
+  400 ms. Pergantian kategori langsung membersihkan daftar sebelumnya.
+- Error pagination ditampilkan di bawah daftar; film yang sudah termuat
+  tetap tersedia. Tombol `Coba Muat Lagi` mengulang halaman yang gagal,
+  dan infinite scroll menunggu retry pengguna agar tidak mengulang error.
+- Request awal dibersihkan ketika komponen dilepas; mount sementara dalam
+  React Strict Mode tidak memulai request yang sudah dibatalkan.
+
+Verifikasi lokal:
+
+- Dua tes cache baru gagal sebelum perbaikan, lalu lulus setelahnya.
+- Dua tes browser membuktikan pilihan server yang diabaikan dan error
+  pagination sebelum perbaikan; keduanya lulus setelah perbaikan.
+- `npm run lint`: berhasil, tanpa warning.
+- `npm test`: berhasil, 47 tes.
+- `npm run build`: berhasil.
+- Suite E2E lengkap dengan Edge: 31 tes lulus, termasuk HLS, pemutaran,
+  subtitle, pergantian episode, katalog, dan retry pagination.
+- Setelah penyesuaian terakhir pada startup effect, build diulang dan
+  empat tes beranda/API lulus kembali.
+- Smoke check mobile pada server development memakai katalog DubbIndo asli
+  menampilkan judul DubbIndo tanpa error JavaScript.
+
+Perubahan ini belum di-deploy ke situs publik. Deploy ulang source yang
+sudah diperbaiki ke Netlify untuk mengaktifkannya. Deploy baru secara default
+[menginvalidasi cache deployment sebelumnya](https://docs.netlify.com/build/caching/caching-overview/#automatic-invalidation-with-atomic-deploys).
+Setelah deploy, pastikan `Netlify-Vary` mencakup query aplikasi dan request
+halaman 2 benar-benar menghasilkan `currentPage: 2` dengan provider yang dipilih.

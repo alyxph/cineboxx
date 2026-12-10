@@ -93,16 +93,15 @@ function HomeContent() {
   const [loadingVideos, setLoadingVideos] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
+  const [loadMoreError, setLoadMoreError] = useState(null);
 
   const observerTargetRef = useRef(null);
   const fetchSeqRef = useRef(0);
   const catSeqRef = useRef(0);
   const isFetchingMoreRef = useRef(false);
   const abortControllerRef = useRef(null);
-  const selectCatTimerRef = useRef(null);
-  const isSwitchingSourceRef = useRef(false);
+  const categoryAbortControllerRef = useRef(null);
   const isRetryingRef = useRef(false);
-  const hasInitializedRef = useRef(false);
 
   // Sync current server & category to the browser URL without triggering Next.js router loops
   const syncUrl = useCallback((server, cat) => {
@@ -125,12 +124,16 @@ function HomeContent() {
     if (append) {
       if (isFetchingMoreRef.current) return;
       isFetchingMoreRef.current = true;
+      setLoadMoreError(null);
       setLoadingMore(true);
     } else {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
       abortControllerRef.current = new AbortController();
+      isFetchingMoreRef.current = false;
+      setLoadingMore(false);
+      setLoadMoreError(null);
       setLoadingVideos(true);
       setError(null);
       setVideos([]);
@@ -176,8 +179,8 @@ function HomeContent() {
     } catch (err) {
       if (err.name === 'AbortError') return;
       if (currentSeq === fetchSeqRef.current) {
-        if (append) setHasMore(false);
-        setError(err.message || 'Terjadi gangguan koneksi.');
+        if (append) setLoadMoreError(err.message || 'Terjadi gangguan koneksi.');
+        else setError(err.message || 'Terjadi gangguan koneksi.');
       }
     } finally {
       if (currentSeq === fetchSeqRef.current) {
@@ -191,15 +194,23 @@ function HomeContent() {
   // Load categories for a source and determine the active category
   const initCategoriesAndVideos = useCallback(
     async (sourceId, preferredCat = null) => {
-      clearTimeout(selectCatTimerRef.current);
+      categoryAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      categoryAbortControllerRef.current = controller;
       abortControllerRef.current?.abort();
       fetchSeqRef.current++;
       isFetchingMoreRef.current = false;
+      setLoadingMore(false);
+      setLoadMoreError(null);
+      setError(null);
+      setCategories([]);
+      setActiveCategoryId('');
       setVideos([]);
       setLoadingVideos(true);
+      syncUrl(sourceId, '');
       const currentCatSeq = ++catSeqRef.current;
       try {
-        const json = await fetchJson(`/api/catalog/categories?model_id=${encodeURIComponent(sourceId)}`);
+        const json = await fetchJson(`/api/catalog/categories?model_id=${encodeURIComponent(sourceId)}`, { signal: controller.signal });
         if (currentCatSeq !== catSeqRef.current) return;
 
         const cats = json.success && Array.isArray(json.data) ? json.data : [];
@@ -233,11 +244,9 @@ function HomeContent() {
   );
 
   // Initial load of sources on mount
-  const loadSources = useCallback(async () => {
-    setLoadingSources(true);
-    setError(null);
+  const loadSources = useCallback(async (signal) => {
     try {
-      const json = await fetchJson('/api/catalog/sources');
+      const json = await fetchJson('/api/catalog/sources', { signal });
       if (json.success && Array.isArray(json.data) && json.data.length > 0) {
         setSources(json.data);
 
@@ -259,18 +268,32 @@ function HomeContent() {
         setLoadingVideos(false);
       }
     } catch (err) {
+      if (signal?.aborted) return;
       setError(err.message || 'Gagal memuat daftar sumber.');
       setLoadingVideos(false);
     } finally {
-      setLoadingSources(false);
+      if (!signal?.aborted) setLoadingSources(false);
     }
   }, [initCategoriesAndVideos]);
 
+  const cancelCatalogRequests = useCallback(() => {
+    categoryAbortControllerRef.current?.abort();
+    abortControllerRef.current?.abort();
+    catSeqRef.current++;
+    fetchSeqRef.current++;
+  }, []);
+
   useEffect(() => {
-    if (hasInitializedRef.current) return;
-    hasInitializedRef.current = true;
-    loadSources();
-  }, [loadSources]);
+    const controller = new AbortController();
+    // Skip the discarded Strict Mode mount before starting network requests.
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) loadSources(controller.signal);
+    });
+    return () => {
+      controller.abort();
+      cancelCatalogRequests();
+    };
+  }, [loadSources, cancelCatalogRequests]);
 
   // Handle popstate for back/forward navigation within home page
   useEffect(() => {
@@ -293,19 +316,14 @@ function HomeContent() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [activeSourceId, activeCategoryId, initCategoriesAndVideos, fetchVideos]);
 
-  // User selects a server (with anti-spam single request lock)
+  // Let the newest selection win; pending requests are aborted and invalidated.
   const handleSelectSource = (srcId) => {
-    if (srcId === activeSourceId || isSwitchingSourceRef.current) return;
-    isSwitchingSourceRef.current = true;
+    if (srcId === activeSourceId) return;
     setActiveSourceId(srcId);
-    initCategoriesAndVideos(srcId).finally(() => {
-      setTimeout(() => {
-        isSwitchingSourceRef.current = false;
-      }, 400);
-    });
+    initCategoriesAndVideos(srcId);
   };
 
-  // User selects a category (with 150ms debounce and active state lock)
+  // Clear the previous catalog immediately when its category changes.
   const handleSelectCategory = (catId) => {
     if (catId === activeCategoryId) return;
     abortControllerRef.current?.abort();
@@ -317,10 +335,7 @@ function HomeContent() {
     setPage(1);
     setHasMore(true);
 
-    if (selectCatTimerRef.current) clearTimeout(selectCatTimerRef.current);
-    selectCatTimerRef.current = setTimeout(() => {
-      fetchVideos(activeSourceId, catId, 1, false);
-    }, 150);
+    fetchVideos(activeSourceId, catId, 1, false);
   };
 
   // Anti-spam retry handler
@@ -328,6 +343,9 @@ function HomeContent() {
     if (isRetryingRef.current) return;
     isRetryingRef.current = true;
     if (sources.length === 0) {
+      setLoadingSources(true);
+      setLoadingVideos(true);
+      setError(null);
       loadSources();
     } else {
       fetchVideos(activeSourceId, activeCategoryId, 1, false);
@@ -337,20 +355,16 @@ function HomeContent() {
     }, 1200);
   };
 
-  // Load more videos handler with cooldown protection
-  const lastLoadMoreTimeRef = useRef(0);
+  // A single in-flight request prevents duplicate pages without dropping retries.
   const handleLoadMore = useCallback(() => {
-    const now = Date.now();
-    if (now - lastLoadMoreTimeRef.current < 1200) return; // At least 1.2s between page requests
     if (!isFetchingMoreRef.current && hasMore && !loadingMore && !loadingVideos && activeSourceId) {
-      lastLoadMoreTimeRef.current = now;
       fetchVideos(activeSourceId, activeCategoryId, page + 1, true);
     }
   }, [activeSourceId, activeCategoryId, page, hasMore, loadingMore, loadingVideos, fetchVideos]);
 
   // Infinite Scroll Observer with moderate margin
   useEffect(() => {
-    if (loadingVideos || loadingMore || !hasMore) return;
+    if (loadingVideos || loadingMore || loadMoreError || !hasMore) return;
 
     const target = observerTargetRef.current;
     if (!target) return;
@@ -373,7 +387,7 @@ function HomeContent() {
     return () => {
       observer.disconnect();
     };
-  }, [loadingVideos, loadingMore, hasMore, handleLoadMore]);
+  }, [loadingVideos, loadingMore, loadMoreError, hasMore, handleLoadMore]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#090a0f] text-white">
@@ -455,10 +469,11 @@ function HomeContent() {
           <div className="min-h-[300px] flex flex-col items-center justify-center text-center p-6 bg-[#131622] border border-white/5 rounded-xl">
             <Film className="w-12 h-12 text-gray-600 mb-3" />
             <h3 className="text-base font-bold text-white mb-1">Tidak Ada Film Ditemukan</h3>
+            {loadMoreError && <p role="alert" className="text-xs text-red-400 mt-2">{loadMoreError}</p>}
             {hasMore && ((activeSourceId === 'PineDrama' && activeCategoryId === 'video_id') || activeSourceId === 'DubbIndo') ? (
               <button type="button" onClick={handleLoadMore} disabled={loadingMore}
                 className="mt-2 text-sm text-gray-200 underline disabled:opacity-50">
-                {loadingMore ? 'Memuat...' : 'Periksa halaman berikutnya'}
+                {loadingMore ? 'Memuat...' : loadMoreError ? 'Coba Muat Lagi' : 'Periksa halaman berikutnya'}
               </button>
             ) : (
               <p className="text-xs text-gray-400">Silakan pilih kategori atau server lain.</p>
@@ -478,6 +493,7 @@ function HomeContent() {
 
             {/* Infinite Scroll Sentinel & Loading Indicator */}
             <div ref={observerTargetRef} className="pt-6 pb-12 flex flex-col items-center justify-center">
+              {loadMoreError && <p role="alert" className="text-xs text-red-400 mb-3">{loadMoreError}</p>}
               {loadingMore ? (
                 <div className="flex items-center gap-2 text-gray-400 text-xs sm:text-sm py-2">
                   <Loader2 className="w-4 h-4 text-[#e50914] animate-spin" />
@@ -490,7 +506,7 @@ function HomeContent() {
                   className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#131622] hover:bg-white/10 text-gray-200 text-xs sm:text-sm font-medium border border-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ChevronDown className="w-4 h-4 text-gray-400" />
-                  <span>Muat Lebih Banyak</span>
+                  <span>{loadMoreError ? 'Coba Muat Lagi' : 'Muat Lebih Banyak'}</span>
                 </button>
               ) : (
                 <p className="text-xs text-gray-500">
