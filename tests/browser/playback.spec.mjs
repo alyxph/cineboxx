@@ -225,6 +225,47 @@ test('a loaded external player is not falsely reported as unresponsive', async (
   await expect(page.getByText(/Pemutar eksternal belum merespons/)).toHaveCount(0);
 });
 
+test.describe('NgeFilm touch playback', () => {
+  test.use({ hasTouch: true });
+
+  test('tapping play blocks popups and redirects on both servers', async ({ page, context }) => {
+    const streams = [1, 2].map((n) => ({
+      format: 'iframe', url: `https://media.example/embed/${n}`, name: `Server ${n}`,
+    }));
+    await mockApi(page, () => ({ success: true, data: { streams } }));
+    await context.route('https://ads.example/**', (route) => route.fulfill({ body: '' }));
+    await page.route('https://media.example/movie.webm', (route) =>
+      route.fulfill({ contentType: 'video/webm', body: fixture }));
+    await page.route('https://media.example/embed/*', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<body style="display:grid;place-items:center;height:90vh">
+        <video src="/movie.webm" muted playsinline hidden></video>
+        <button>Putar</button>
+        <script>
+          document.querySelector('button').onclick = function () {
+            this.dataset.popup = window.open('https://ads.example/popup') ? 'opened' : 'blocked';
+            try { top.location.href = 'https://ads.example/redirect'; } catch {}
+            document.querySelector('video').play();
+          };
+        </script></body>`,
+    }));
+
+    const path = '/watch?model_id=NgeFilm21&id=movie&type=movie';
+    await page.goto(path);
+    for (const stream of streams) {
+      if (stream !== streams[0]) await page.getByRole('button', { name: stream.name, exact: true }).tap();
+      await expect(page.locator('iframe')).toHaveAttribute('src', stream.url);
+      const frame = page.frameLocator('iframe');
+      const play = frame.getByRole('button', { name: 'Putar' });
+      await play.tap();
+      await expect(play).toHaveAttribute('data-popup', 'blocked');
+      await expect.poll(() => frame.locator('video').evaluate((v) => v.currentTime)).toBeGreaterThan(0);
+      await expect(page).toHaveURL(path);
+      expect(context.pages()).toHaveLength(1);
+    }
+  });
+});
+
 test('subtitle sync can be delayed and remains saved for the movie', async ({ page }) => {
   await mockApi(page, () => ({ success: true, data: {
     streams: [{ url: 'https://media.example/test.webm', format: 'webm' }],

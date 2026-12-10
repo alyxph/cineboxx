@@ -159,6 +159,7 @@ function PlayerSession({
   const [settingsTab, setSettingsTab] = useState('main'); // 'main' | 'quality' | 'speed'
 
   const isIframe = streamKind(selectedStream) === 'iframe';
+  const isNgeFilm = video.modelId?.toLowerCase() === 'ngefilm21';
   const iframeStreams = streams.filter((s) => streamKind(s) === 'iframe');
   const failedIframeUrls = failedIframeState.key === currentKey ? failedIframeState.urls : [];
   const iframeRetryKey = iframeRetryState.key === currentKey ? iframeRetryState.count : 0;
@@ -1408,7 +1409,10 @@ function PlayerSession({
           title="Pemutar video eksternal"
           src={selectedStream.url}
           className="w-full h-full border-0 z-0 bg-black"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          sandbox={isNgeFilm ? 'allow-scripts allow-same-origin' : undefined}
+          allow={isNgeFilm
+            ? 'autoplay; encrypted-media; picture-in-picture'
+            : 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'}
           allowFullScreen
           onError={() => switchToNextIframeServer('error')}
           onLoad={() => {
