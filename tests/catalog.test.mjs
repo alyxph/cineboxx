@@ -10,15 +10,21 @@ test('catalog exposes only configured sources and keeps valid empty CineFlow sea
   const originalPineDrama = process.env.PINEDRAMA_ENABLED;
   const originalDubbIndo = process.env.DUBBINDO_ENABLED;
   const originalNgeFilm = process.env.NGEFILM_ENABLED;
+  const originalMoviebox = process.env.MOVIEBOX_ENABLED;
 
   process.env.CINEFLOW_ENABLED = '0';
   process.env.PINEDRAMA_ENABLED = '0';
   process.env.DUBBINDO_ENABLED = '0';
   process.env.NGEFILM_ENABLED = '0';
+  process.env.MOVIEBOX_ENABLED = '0';
 
   try {
     assert.deepEqual(await getSources(), []);
     await assert.rejects(searchCatalog('catalog-empty-result', 1), /Tidak ada sumber katalog yang aktif/);
+
+    process.env.MOVIEBOX_ENABLED = '1';
+    assert.deepEqual(await getSources(), [{ id: 'Moviebox', name: 'Moviebox', contentType: 'movie_tv' }]);
+    process.env.MOVIEBOX_ENABLED = '0';
 
     process.env.CINEFLOW_ENABLED = '1';
     process.env.CINEFLOW_BASE_URL = 'https://cineflow.example/';
@@ -49,6 +55,7 @@ test('catalog exposes only configured sources and keeps valid empty CineFlow sea
       ['PINEDRAMA_ENABLED', originalPineDrama],
       ['DUBBINDO_ENABLED', originalDubbIndo],
       ['NGEFILM_ENABLED', originalNgeFilm],
+      ['MOVIEBOX_ENABLED', originalMoviebox],
     ]) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }

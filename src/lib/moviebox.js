@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { normalizeSources } from './playback.js';
 import { isHlsPlaybackAvailable } from './hls-gateway.js';
-import { movieboxQualities, isHevcSource } from './transcode-sources.js';
+import { streamQualities, isHevcSource } from './transcode-sources.js';
 import { tabSubjects, catalogItems } from './moviebox-tabs.js';
 
 const GATEWAY_SECRET_ONLINE = '76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O';
@@ -962,7 +962,112 @@ export function selectEpisodeResourceId(items, season, episode, fallback = '') {
   return match ? String(match.resourceId) : fallback;
 }
 
-export async function getMovieboxSource(subjectId, episodeId = '', _depth = 0) {
+const WEB_PLAY_DOMAINS = [
+  'https://movieboxonline.net',
+  'https://h5-api.aoneroom.com',
+];
+const WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function extractDetailPath(detailUrlOrPath = '') {
+  const clean = String(detailUrlOrPath || '').trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+async function fetchWebH5Source({ subjectId, se = 0, ep = 0, detailPath, token }) {
+  if (!detailPath) return { streams: [], subtitles: [], duration: 0 };
+
+  for (const domain of WEB_PLAY_DOMAINS) {
+    try {
+      const cdnHeaders = {
+        'User-Agent': WEB_USER_AGENT,
+        Referer: `${domain}/`,
+        Origin: domain,
+      };
+      const apiHeaders = {
+        'User-Agent': WEB_USER_AGENT,
+        Referer: `${domain}/movies/${detailPath}?id=${subjectId}&type=/movie/detail&detailSe=&detailEp=&lang=en`,
+        Accept: 'application/json',
+        'x-client-info': '{"timezone":"Asia/Calcutta"}',
+        'x-request-lang': 'en',
+        'x-vip-restrict': '0',
+        'x-no-high-risk-restrict': '0',
+        'x-source': 'moviebox',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+
+      const playUrl = `${domain}/wefeed-h5api-bff/subject/play?subjectId=${encodeURIComponent(subjectId)}&se=${se}&ep=${ep}&detailPath=${encodeURIComponent(detailPath)}&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1`;
+      const playRes = await fetch(playUrl, {
+        headers: apiHeaders,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!playRes.ok) continue;
+
+      const playJson = await playRes.json().catch(() => null);
+      const rawStreams = playJson?.data?.streams || [];
+      const foundStreams = [];
+      let duration = 0;
+
+      for (const st of rawStreams) {
+        if (!isValidMediaUrl(st?.url)) continue;
+        const dur = Number(st.duration || 0);
+        if (dur > 0 && !duration) duration = dur;
+        const resLabel = st.resolutions ? `${st.resolutions}p` : 'Auto';
+        const codec = st.codecName ? String(st.codecName).toLowerCase() : null;
+        const codecLabel = codec ? ` (${codec.toUpperCase()})` : '';
+        foundStreams.push({
+          url: st.url,
+          name: `${resLabel}${codecLabel}`,
+          format: String(st.format || 'mp4').toLowerCase(),
+          headers: cdnHeaders,
+          codec,
+        });
+      }
+
+      if (foundStreams.length === 0) continue;
+
+      const foundSubtitles = [];
+      try {
+        const dlUrl = `${domain}/wefeed-h5api-bff/subject/download?subjectId=${encodeURIComponent(subjectId)}&se=${se}&ep=${ep}&detailPath=${encodeURIComponent(detailPath)}`;
+        const dlRes = await fetch(dlUrl, {
+          headers: apiHeaders,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (dlRes.ok) {
+          const dlJson = await dlRes.json().catch(() => null);
+          for (const cap of dlJson?.data?.captions || []) {
+            if (!cap?.url) continue;
+            foundSubtitles.push({
+              url: cap.url,
+              name: cap.lanName || cap.lan || 'Subtitle',
+              headers: cdnHeaders,
+            });
+          }
+        }
+      } catch (subErr) {
+        console.warn('[MovieBox] Web H5 captions fetch failed:', subErr.message);
+      }
+
+      return { streams: foundStreams, subtitles: foundSubtitles, duration };
+    } catch (err) {
+      console.warn(`[MovieBox] Web H5 source failed on ${domain}:`, err.message);
+    }
+  }
+
+  return { streams: [], subtitles: [], duration: 0 };
+}
+
+export function getMovieboxSource(subjectId, episodeId = '', _depth = 0) {
+  const cacheKey = `source:${subjectId}:${episodeId}:${_depth}`;
+  return dedupe(cacheKey, async () => {
+    const result = await resolveMovieboxSource(subjectId, episodeId);
+    if (result?.streams?.length) setCached(cacheKey, result, 90);
+    return result;
+  });
+}
+
+async function resolveMovieboxSource(subjectId, episodeId = '') {
   let season = 1;
   let episode = 1;
   let isSeries = false;
@@ -1059,7 +1164,32 @@ export async function getMovieboxSource(subjectId, episodeId = '', _depth = 0) {
     console.warn('[MovieBox] Failed to inspect resourceDetectors:', e);
   }
 
-  // 2. Query resource/v2 with isVip=true spoofing & cloud sniffing
+  // 1b. Query MovieBox Web H5 play/download endpoints (returns working H.264 streams & captions)
+  try {
+    const detailPath = extractDetailPath(detail?.rawDetail?.detailUrl || detail?.rawDetail?.detailPath || '');
+    if (detailPath) {
+      const token = await getVisitorToken().catch(() => '');
+      const webData = await fetchWebH5Source({
+        subjectId,
+        se: isSeries ? season : 0,
+        ep: isSeries ? episode : 0,
+        detailPath,
+        token,
+      });
+      if (webData.duration > 0 && !mediaDuration) mediaDuration = webData.duration;
+      for (const st of webData.streams) {
+        addStream(st.url, st.name, st.format, st.headers, st.codec);
+      }
+      for (const sub of webData.subtitles) {
+        subtitles.push(sub);
+      }
+    }
+  } catch (e) {
+    console.warn('[MovieBox] Web H5 source lookup error:', e.message);
+  }
+
+  // 2. Fallback to mobile resource/v2 + play-info + sniffer only when Web H5 returned no streams
+  if (streams.length === 0) {
   try {
     const rParams = {
       subjectId,
@@ -1334,8 +1464,10 @@ export async function getMovieboxSource(subjectId, episodeId = '', _depth = 0) {
       console.warn('[MovieBox] UGC engine error:', e);
     }
   }
+  }
 
-  // 7. External Captions from get-ext-captions
+  // 7. External Captions from get-ext-captions (only if Web H5 didn't already provide captions)
+  if (subtitles.length === 0) {
   try {
     const capParams = {
       resourceId: resourceId || subjectId,
@@ -1363,8 +1495,9 @@ export async function getMovieboxSource(subjectId, episodeId = '', _depth = 0) {
   } catch (e) {
     console.warn('[MovieBox] get-ext-captions error:', e);
   }
+  }
 
-  const qualities = movieboxQualities(streams, isHlsPlaybackAvailable());
+  const qualities = streamQualities(streams, isHlsPlaybackAvailable());
 
   if (streams.length === 0) {
     throw new Error(

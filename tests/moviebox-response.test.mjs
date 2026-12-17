@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { movieboxRequest, getMovieboxVideos, getMovieboxDiscover, getMovieboxDetail, selectEpisodeResourceId } from '../src/lib/moviebox.js';
+import { movieboxRequest, getMovieboxVideos, getMovieboxDiscover, getMovieboxDetail, getMovieboxSource, selectEpisodeResourceId } from '../src/lib/moviebox.js';
 import { catalogItems } from '../src/lib/moviebox-tabs.js';
 
 test('series captions select the resource belonging to the requested episode', () => {
@@ -130,4 +130,68 @@ test('catalog parsing supports response variants and distinguishes empty from ma
   assert.deepEqual(catalogItems({ list: [] }), []);
   assert.throws(() => catalogItems(null), { status: 502 });
   assert.throws(() => catalogItems({ message: 'error' }), { status: 502 });
+});
+
+test('getMovieboxSource resolves working H5 streams with CDN Referer headers and captions', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousToken = process.env.MOVIEBOX_TOKEN;
+  process.env.MOVIEBOX_TOKEN = 'h5-test-token';
+  globalThis.__movieboxState?.cache?.clear();
+
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.endsWith('/subject-api/get')) {
+      return Response.json({
+        code: 0,
+        data: {
+          subjectId: 'h5-movie-1',
+          subjectType: 1,
+          title: 'H5 Test Movie',
+          detailUrl: 'https://movie-box.co/detail/h5-test-movie-abc123',
+        },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/play')) {
+      assert.equal(parsed.searchParams.get('detailPath'), 'h5-test-movie-abc123');
+      return Response.json({
+        code: 0,
+        data: {
+          streams: [
+            {
+              format: 'MP4',
+              url: 'https://bcdnxw.hakunaymatata.com/bt/test-720.mp4?sign=ok',
+              resolutions: '720',
+              duration: 5400,
+              codecName: 'h264',
+            },
+          ],
+        },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/download')) {
+      return Response.json({
+        code: 0,
+        data: {
+          captions: [
+            { lanName: 'Indonesian', url: 'https://cacdn.hakunaymatata.com/sub/id.srt' },
+          ],
+        },
+      });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  try {
+    const source = await getMovieboxSource('h5-movie-1');
+    assert.equal(source.streams.length, 1);
+    assert.equal(source.streams[0].url, 'https://bcdnxw.hakunaymatata.com/bt/test-720.mp4?sign=ok');
+    assert.equal(source.streams[0].headers.Referer, 'https://movieboxonline.net/');
+    assert.equal(source.subtitles.length, 1);
+    assert.equal(source.subtitles[0].name, 'Indonesian');
+    assert.equal(source.duration, 5400);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousToken === undefined) delete process.env.MOVIEBOX_TOKEN;
+    else process.env.MOVIEBOX_TOKEN = previousToken;
+  }
 });

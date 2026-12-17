@@ -49,10 +49,12 @@ test('PineDrama appears in catalog sources and parses HTML cards + entities clea
   const originalPineDrama = process.env.PINEDRAMA_ENABLED;
   const originalDubbIndo = process.env.DUBBINDO_ENABLED;
   const originalNgeFilm = process.env.NGEFILM_ENABLED;
+  const originalMoviebox = process.env.MOVIEBOX_ENABLED;
   process.env.CINEFLOW_ENABLED = '0';
   delete process.env.PINEDRAMA_ENABLED;
   process.env.DUBBINDO_ENABLED = '0';
   process.env.NGEFILM_ENABLED = '0';
+  process.env.MOVIEBOX_ENABLED = '0';
   try {
     const sources = await getSources();
     assert.deepEqual(sources, [
@@ -63,6 +65,7 @@ test('PineDrama appears in catalog sources and parses HTML cards + entities clea
     if (originalPineDrama === undefined) delete process.env.PINEDRAMA_ENABLED; else process.env.PINEDRAMA_ENABLED = originalPineDrama;
     if (originalDubbIndo === undefined) delete process.env.DUBBINDO_ENABLED; else process.env.DUBBINDO_ENABLED = originalDubbIndo;
     if (originalNgeFilm === undefined) delete process.env.NGEFILM_ENABLED; else process.env.NGEFILM_ENABLED = originalNgeFilm;
+    if (originalMoviebox === undefined) delete process.env.MOVIEBOX_ENABLED; else process.env.MOVIEBOX_ENABLED = originalMoviebox;
   }
 
   const sampleHtml = `

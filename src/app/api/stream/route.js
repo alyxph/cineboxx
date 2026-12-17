@@ -165,13 +165,32 @@ export async function GET(request) {
     }
 
     let upstreamUrl = targetUrl;
+    const redirectCache = (globalThis.__cineboxRedirectCache ||= new Map());
     const fetchUpstream = async (url, options) => {
+      const originalUrl = url;
+      let redirected = false;
+      // Reuse an already-resolved redirect chain (e.g. dubbindo -> driveduo -> signed worker URL)
+      // so every Range request skips 2-3 slow hops.
+      const hit = redirectCache.get(originalUrl);
+      if (hit && hit.expiry > Date.now()) {
+        try {
+          validateTarget(hit.url);
+          const fast = await fetch(hit.url, { ...options, redirect: 'manual', signal: request.signal });
+          if (fast.ok) { upstreamUrl = hit.url; return fast; }
+          await fast.body?.cancel();
+        } catch { /* fall back to full resolution */ }
+        redirectCache.delete(originalUrl);
+      }
       for (let redirects = 0; redirects < 6; redirects++) {
         validateTarget(url);
         const response = await fetch(url, { ...options, redirect: 'manual', signal: request.signal });
         if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get('location')) {
           const next = new URL(response.headers.get('location'), url).href;
-          await response.body?.cancel(); validateTarget(next); url = next; continue;
+          await response.body?.cancel(); validateTarget(next); url = next; redirected = true; continue;
+        }
+        if (redirected && response.ok && url !== originalUrl) {
+          if (redirectCache.size >= 200) redirectCache.delete(redirectCache.keys().next().value);
+          redirectCache.set(originalUrl, { url, expiry: Date.now() + 20 * 60 * 1000 });
         }
         upstreamUrl = response.url || url; return response;
       }

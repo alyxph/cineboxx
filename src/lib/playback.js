@@ -37,9 +37,30 @@ export function createHlsSessionId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Hosts whose plain MP4 files accept any Referer and CORS-free <video> playback.
+// The browser fetches them directly (no server hop); on failure we fall back to /api/stream.
+const DIRECT_PLAY_HOSTS = [/(^|\.)stream\.dubbindo\.site$/i];
+const directFailedHosts = new Set();
+
+export function markDirectFailed(url) {
+  try { directFailedHosts.add(new URL(url).hostname.toLowerCase()); } catch {}
+}
+
+export function isDirectPlayUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return !directFailedHosts.has(host) && DIRECT_PLAY_HOSTS.some((re) => re.test(host));
+  } catch { return false; }
+}
+
 export function proxyUrl(url, headers = {}, sessionId) {
   if (!validMediaUrl(url)) return url || '';
   const values = Object.fromEntries(Object.entries(headers || {}).map(([key, value]) => [key.toLowerCase(), value]));
+  if (!values['x-transcode'] && !values['transcode'] && !values['x-transcode-format'] && !values.ss && !values['x-ss'] &&
+      !values.cookie && !values.authorization && /\.mp4(\?|$)/i.test(new URL(url).pathname + new URL(url).search) &&
+      isDirectPlayUrl(url)) {
+    return validMediaUrl(url);
+  }
 
   if (values['x-transcode-format'] === 'hls') {
     const params = new URLSearchParams({ url: validMediaUrl(url) });

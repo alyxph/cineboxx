@@ -13,7 +13,7 @@ export async function GET(request) {
     }
 
     const data = await getMovieSource(modelId, id, episodeId);
-    return NextResponse.json({ success: true, data });
+    return NextResponse.json({ success: true, data }, { headers: { 'Cache-Control': 'private, max-age=60' } });
   } catch (error) {
     console.error('Error fetching stream source:', error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });

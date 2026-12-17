@@ -634,7 +634,17 @@ export async function getMovieDetail(modelId, id) {
 /**
  * Fetch video streaming sources, subtitles & headers with multi-tier fallback
  */
-export async function getMovieSource(modelId, id, episodeId = '') {
+export function getMovieSource(modelId, id, episodeId = '') {
+  // Short TTL cache + in-flight dedupe: preload and real play share one upstream call.
+  const key = `source:${modelId}:${id}:${episodeId}`;
+  return dedupeRequest(key, async () => {
+    const normalized = await fetchMovieSource(modelId, id, episodeId);
+    if (normalized?.streams?.length) setCached(key, normalized, 90);
+    return normalized;
+  });
+}
+
+async function fetchMovieSource(modelId, id, episodeId = '') {
   let targetEpisodeId = episodeId;
   let fallbackDirectUrl = '';
   const cachedDetail = getCached(`detail:${modelId}:${id}`);

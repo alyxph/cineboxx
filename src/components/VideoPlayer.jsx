@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import { saveProgress, shouldSaveProgress, getProgress, getSubtitleDelay, saveSubtitleDelay, getWatchPreference, saveWatchPreference } from '@/lib/storage';
 import { fetchJson } from '@/lib/http';
-import { isLiveVideo, streamKind, proxyUrl, normalizeSources, createHlsSessionId, LIVE_SOURCE_TIMEOUT, LIVE_START_TIMEOUT, LIVE_STALL_TIMEOUT } from '@/lib/playback';
+import { isLiveVideo, streamKind, proxyUrl, isDirectPlayUrl, markDirectFailed, normalizeSources, createHlsSessionId, LIVE_SOURCE_TIMEOUT, LIVE_START_TIMEOUT, LIVE_STALL_TIMEOUT } from '@/lib/playback';
 import { parseSubtitleText, subtitleTextAt } from '@/lib/subtitles';
 
 const IFRAME_FAILOVER_TIMEOUT = 10000;
@@ -724,7 +724,8 @@ function PlayerSession({
     let closeHlsSession = () => {};
     const isTranscodedHls = selectedStream.headers?.['x-transcode-format'] === 'hls';
     const startedAt = Date.now();
-    const startupLimit = isLive ? LIVE_START_TIMEOUT : (isTranscodedHls ? 70000 : 22000);
+    // Non-faststart MP4s (moov at end, often 5-7 MB) need extra time on slow CDNs before metadata arrives.
+    const startupLimit = isLive ? LIVE_START_TIMEOUT : (isTranscodedHls ? 70000 : 60000);
     const stallLimit = isLive ? LIVE_STALL_TIMEOUT : (isTranscodedHls ? 55000 : 18000);
     const savedPos = isLive ? 0 : (resumePositionRef.current ?? getProgress(video.id, episode?.id));
     loadingPositionRef.current = savedPos;
@@ -894,8 +895,18 @@ function PlayerSession({
     let frameSeen = false;
     const frameCallback = videoEl.requestVideoFrameCallback?.(() => { frameSeen = true; });
     const hasPresentedVideo = () => frameSeen || (ready && videoEl.videoWidth > 0 && lastTime > 0);
+    let directRetried = false;
     listen(videoEl, 'error', () => {
       if (!hls && !shakaPlayer && videoEl.currentSrc) {
+        if (!directRetried && !hasPresentedVideo() && isDirectPlayUrl(selectedStream.url) &&
+            videoEl.currentSrc === selectedStream.url) {
+          // Direct CDN playback failed: switch this host to the server proxy and retry once.
+          directRetried = true;
+          markDirectFailed(selectedStream.url);
+          videoEl.src = proxyUrl(selectedStream.url, selectedStream.headers);
+          videoEl.load();
+          return;
+        }
         if (hasPresentedVideo()) {
           if (!recoverInterruptedSource()) fail('Sumber video terputus berulang kali. Silakan coba lagi.');
         } else if (!fallbackHevc()) fail('Sumber video tidak dapat diputar.');

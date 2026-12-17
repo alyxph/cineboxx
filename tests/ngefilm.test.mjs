@@ -18,10 +18,12 @@ test('NgeFilm21 appears in catalog sources and parses movie and TV cards cleanly
   const originalPineDrama = process.env.PINEDRAMA_ENABLED;
   const originalDubbIndo = process.env.DUBBINDO_ENABLED;
   const originalNgeFilm = process.env.NGEFILM_ENABLED;
+  const originalMoviebox = process.env.MOVIEBOX_ENABLED;
   process.env.CINEFLOW_ENABLED = '0';
   process.env.PINEDRAMA_ENABLED = '0';
   process.env.DUBBINDO_ENABLED = '0';
   delete process.env.NGEFILM_ENABLED;
+  process.env.MOVIEBOX_ENABLED = '0';
   try {
     const sources = await getSources();
     assert.deepEqual(sources, [
@@ -32,6 +34,7 @@ test('NgeFilm21 appears in catalog sources and parses movie and TV cards cleanly
     if (originalPineDrama === undefined) delete process.env.PINEDRAMA_ENABLED; else process.env.PINEDRAMA_ENABLED = originalPineDrama;
     if (originalDubbIndo === undefined) delete process.env.DUBBINDO_ENABLED; else process.env.DUBBINDO_ENABLED = originalDubbIndo;
     if (originalNgeFilm === undefined) delete process.env.NGEFILM_ENABLED; else process.env.NGEFILM_ENABLED = originalNgeFilm;
+    if (originalMoviebox === undefined) delete process.env.MOVIEBOX_ENABLED; else process.env.MOVIEBOX_ENABLED = originalMoviebox;
   }
 
   assert.equal(decodeHtmlEntities('Minions &amp; Monsters &#039;2026&#039;'), "Minions & Monsters '2026'");
