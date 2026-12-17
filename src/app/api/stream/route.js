@@ -145,7 +145,7 @@ export async function GET(request) {
       targetUrl.includes('mpd');
 
     const INITIAL_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB initial probe chunk for faster time-to-first-frame
-    const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB chunk limit for subsequent streaming on serverless
+    const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB chunk limit to stay well under serverless response payload caps (e.g. Netlify 6 MB)
 
     if (range) {
       const match = range.match(/bytes=(\d+)-(\d+)?/);
@@ -394,17 +394,42 @@ export async function HEAD(request) {
     const targetUrl = searchParams.get('url');
     if (!targetUrl) return new Response(null, { status: 400 });
 
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+        /^(localhost|0\.|127\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i.test(host)) {
+      return new Response(null, { status: 400 });
+    }
+
+    const referer = searchParams.get('referer') || '';
+    const origin = searchParams.get('origin') || '';
+    const cookie = searchParams.get('cookie') || '';
+    const authorization = searchParams.get('authorization') || '';
     const isBili = targetUrl.includes('bilivideo.com') || targetUrl.includes('bilibili.');
-    let effectiveUserAgent = request.headers.get('user-agent') || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-    if (isBili) effectiveUserAgent = 'Bilibili Freedome/1.0.0 (Android; 13)';
+    let effectiveUserAgent = searchParams.get('ua') || request.headers.get('user-agent') || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+    let effectiveReferer = referer;
+    if (isBili) {
+      effectiveUserAgent = 'Bilibili Freedome/1.0.0 (Android; 13)';
+      effectiveReferer = '';
+    }
+
+    const upstreamHeaders = {
+      'User-Agent': effectiveUserAgent,
+      'Range': 'bytes=0-0',
+    };
+    if (effectiveReferer) {
+      upstreamHeaders['Referer'] = effectiveReferer;
+      try { upstreamHeaders['Origin'] = origin || new URL(effectiveReferer).origin; } catch {}
+    } else if (origin) {
+      upstreamHeaders['Origin'] = origin;
+    }
+    if (cookie) upstreamHeaders['Cookie'] = cookie;
+    if (authorization) upstreamHeaders['Authorization'] = authorization;
 
     // Probe upstream with Range: bytes=0-0 to obtain the exact total Content-Length
     const upstreamRes = await fetch(targetUrl, {
       method: 'GET',
-      headers: {
-        'User-Agent': effectiveUserAgent,
-        'Range': 'bytes=0-0',
-      },
+      headers: upstreamHeaders,
       redirect: 'follow',
       cache: 'no-store',
     });
@@ -417,6 +442,11 @@ export async function HEAD(request) {
     responseHeaders.set('X-Stream-Url', upstreamRes.url || targetUrl);
     responseHeaders.set('Accept-Ranges', 'bytes');
     responseHeaders.set('Cache-Control', 'public, max-age=3600');
+
+    if (!upstreamRes.ok && upstreamRes.status >= 400) {
+      await upstreamRes.body?.cancel();
+      return new Response(null, { status: upstreamRes.status, headers: responseHeaders });
+    }
 
     const contentType = upstreamRes.headers.get('content-type') || 'video/mp4';
     responseHeaders.set('Content-Type', contentType.includes('octet-stream') ? 'video/mp4' : contentType);

@@ -21,11 +21,17 @@ const globalMovieboxState = globalThis.__movieboxState || (globalThis.__moviebox
   tokenExpiry: 0,
   visitorPromise: null,
   activeHost: API_HOSTS[0],
+  mobileBlockedUntil: 0,
   cache: new Map(),
   inFlight: new Map(),
 });
 
 const getActiveHost = () => globalMovieboxState.activeHost || API_HOSTS[0];
+const isMobileBlocked = () => {
+  const envToken = (process.env.MOVIEBOX_TOKEN || '').trim();
+  if (envToken && envToken !== globalMovieboxState.rejectedEnvToken) return false;
+  return Date.now() < (globalMovieboxState.mobileBlockedUntil || 0);
+};
 
 const cache = globalMovieboxState.cache;
 const inFlight = globalMovieboxState.inFlight;
@@ -135,6 +141,7 @@ export async function getVisitorToken(force = false) {
     globalMovieboxState.rejectedEnvToken = envToken;
     globalMovieboxState.token = null;
     globalMovieboxState.tokenExpiry = 0;
+    globalMovieboxState.mobileBlockedUntil = 0;
   }
   if (envToken && !force && envToken !== globalMovieboxState.rejectedEnvToken) {
     globalMovieboxState.token = envToken;
@@ -257,6 +264,7 @@ export async function getVisitorToken(force = false) {
             globalMovieboxState.userId = String(json.data.userId || json.data.uid || '');
             // Cache token for 24 hours (tokens typically last 30 days)
             globalMovieboxState.tokenExpiry = Date.now() + 24 * 60 * 60 * 1000;
+            globalMovieboxState.mobileBlockedUntil = 0;
             console.log('[MovieBox] Visitor login successful. User:', globalMovieboxState.userId);
             return globalMovieboxState.token;
           }
@@ -318,6 +326,7 @@ export async function getVisitorToken(force = false) {
               globalMovieboxState.userId = String(xUser.userId || xUser.uid || '');
               globalMovieboxState.tokenExpiry = Date.now() + 24 * 60 * 60 * 1000;
               globalMovieboxState.authFailure = null;
+              globalMovieboxState.mobileBlockedUntil = 0;
               console.log('[MovieBox] Tab-operating x-user bootstrap successful on', host);
               return globalMovieboxState.token;
             }
@@ -325,6 +334,9 @@ export async function getVisitorToken(force = false) {
             // Keep prior authFailure intact if secondary bootstrap cannot connect
           }
         }
+      }
+      if (globalMovieboxState.authFailure?.status === 403 || globalMovieboxState.authFailure?.reason === 'kebijakan akses') {
+        globalMovieboxState.mobileBlockedUntil = Date.now() + 10 * 60 * 1000;
       }
       return null;
     } finally {
@@ -865,6 +877,10 @@ export async function getMovieboxVideos({ categoryId = 'trending', page = 1 } = 
     });
   };
 
+  if (isMobileBlocked()) {
+    return fetchWebH5Videos({ categoryId, page: safePage });
+  }
+
   try {
     return await runMobile();
   } catch (mobileErr) {
@@ -968,6 +984,12 @@ export async function getMovieboxDetail(subjectId) {
   return dedupe(cacheKey, async () => {
     const cached = getCached(cacheKey);
     if (cached) return cached;
+
+    if (isMobileBlocked()) {
+      const h5Result = await fetchWebH5Detail(subjectId);
+      setCached(cacheKey, h5Result, 600);
+      return h5Result;
+    }
 
     try {
       const json = await movieboxRequest('GET', '/wefeed-mobile-bff/subject-api/get', { subjectId });
@@ -1359,7 +1381,9 @@ async function resolveMovieboxSource(subjectId, episodeId = '') {
   try {
     const detailPath = extractDetailPath(detail?.rawDetail?.detailUrl || detail?.rawDetail?.detailPath || '');
     if (detailPath) {
-      const token = (await getVisitorToken().catch(() => '')) || (await fetchWebH5Token().catch(() => ''));
+      const token = isMobileBlocked()
+        ? await fetchWebH5Token().catch(() => '')
+        : ((await getVisitorToken().catch(() => '')) || (await fetchWebH5Token().catch(() => '')));
       const webData = await fetchWebH5Source({
         subjectId,
         se: isSeries ? season : 0,
@@ -1380,7 +1404,7 @@ async function resolveMovieboxSource(subjectId, episodeId = '') {
   }
 
   // 2. Fallback to mobile resource/v2 + play-info + sniffer only when Web H5 returned no streams
-  if (streams.length === 0) {
+  if (streams.length === 0 && !isMobileBlocked()) {
   try {
     const rParams = {
       subjectId,
@@ -1658,7 +1682,7 @@ async function resolveMovieboxSource(subjectId, episodeId = '') {
   }
 
   // 7. External Captions from get-ext-captions (only if Web H5 didn't already provide captions)
-  if (subtitles.length === 0) {
+  if (subtitles.length === 0 && !isMobileBlocked()) {
   try {
     const capParams = {
       resourceId: resourceId || subjectId,
@@ -1730,6 +1754,12 @@ export async function searchMoviebox(query, page = 1) {
       type: 0,
       q: cleanQ,
     };
+
+    if (isMobileBlocked()) {
+      const result = await fetchWebH5Search(cleanQ, page);
+      if (result.videos.length > 0) setCached(cacheKey, result, 300);
+      return result;
+    }
 
     try {
       const json = await movieboxRequest('POST', '/wefeed-mobile-bff/subject-api/search/v2', {}, payload);

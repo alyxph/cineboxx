@@ -136,7 +136,10 @@ test('getMovieboxSource resolves working H5 streams with CDN Referer headers and
   const previousFetch = globalThis.fetch;
   const previousToken = process.env.MOVIEBOX_TOKEN;
   process.env.MOVIEBOX_TOKEN = 'h5-test-token';
-  globalThis.__movieboxState?.cache?.clear();
+  if (globalThis.__movieboxState) {
+    globalThis.__movieboxState.mobileBlockedUntil = 0;
+    globalThis.__movieboxState.cache?.clear();
+  }
 
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
