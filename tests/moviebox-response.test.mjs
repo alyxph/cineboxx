@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { movieboxRequest, getMovieboxVideos, getMovieboxDiscover, getMovieboxDetail, getMovieboxSource, selectEpisodeResourceId } from '../src/lib/moviebox.js';
+import { movieboxRequest, getMovieboxVideos, getMovieboxDiscover, getMovieboxDetail, getMovieboxSource, searchMoviebox, selectEpisodeResourceId } from '../src/lib/moviebox.js';
 import { catalogItems } from '../src/lib/moviebox-tabs.js';
 
 test('series captions select the resource belonging to the requested episode', () => {
@@ -189,6 +189,88 @@ test('getMovieboxSource resolves working H5 streams with CDN Referer headers and
     assert.equal(source.subtitles.length, 1);
     assert.equal(source.subtitles[0].name, 'Indonesian');
     assert.equal(source.duration, 5400);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousToken === undefined) delete process.env.MOVIEBOX_TOKEN;
+    else process.env.MOVIEBOX_TOKEN = previousToken;
+  }
+});
+
+test('catalog, detail, search, and source fall back to Web H5 API when mobile visitor-login returns 403', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousToken = process.env.MOVIEBOX_TOKEN;
+  delete process.env.MOVIEBOX_TOKEN;
+  if (globalThis.__movieboxState) {
+    globalThis.__movieboxState.token = null;
+    globalThis.__movieboxState.tokenExpiry = 0;
+    globalThis.__movieboxState.webToken = null;
+    globalThis.__movieboxState.webTokenExpiry = 0;
+    globalThis.__movieboxState.cache?.clear();
+  }
+
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname.includes('/wefeed-mobile-bff/')) {
+      return Response.json({ code: 403, message: 'IP blocked', data: null }, { status: 403 });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/home')) {
+      return new Response(JSON.stringify({ code: 0, data: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-user': JSON.stringify({ token: 'h5-guest-token' }) },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/trending')) {
+      return Response.json({
+        code: 0,
+        data: { subjectList: [{ subjectId: 'h5-trend-1', title: 'H5 Fallback Movie', subjectType: 1 }] },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/search')) {
+      return Response.json({
+        code: 0,
+        data: { items: [{ subjectId: 'h5-trend-1', title: 'H5 Fallback Movie', subjectType: 1 }] },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/detail')) {
+      return Response.json({
+        code: 0,
+        data: {
+          subject: {
+            subjectId: 'h5-trend-1',
+            subjectType: 1,
+            title: 'H5 Fallback Movie',
+            detailUrl: 'https://movie-box.co/detail/h5-fallback-movie-xyz',
+          },
+          resource: { seasons: [] },
+        },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/play')) {
+      return Response.json({
+        code: 0,
+        data: {
+          streams: [{ format: 'MP4', url: 'https://bcdnxw.hakunaymatata.com/bt/fallback.mp4', resolutions: '720', codecName: 'h264', duration: 3600 }],
+        },
+      });
+    }
+    if (parsed.pathname.endsWith('/wefeed-h5api-bff/subject/download')) {
+      return Response.json({ code: 0, data: { captions: [] } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const videos = await getMovieboxVideos({ categoryId: 'trending', page: 777 });
+    assert.equal(videos.videos[0].id, 'h5-trend-1');
+
+    const searched = await searchMoviebox('H5 Fallback', 1);
+    assert.equal(searched.videos[0].id, 'h5-trend-1');
+
+    const detail = await getMovieboxDetail('h5-trend-1');
+    assert.equal(detail.title, 'H5 Fallback Movie');
+
+    const src = await getMovieboxSource('h5-trend-1');
+    assert.equal(src.streams[0].url, 'https://bcdnxw.hakunaymatata.com/bt/fallback.mp4');
   } finally {
     globalThis.fetch = previousFetch;
     if (previousToken === undefined) delete process.env.MOVIEBOX_TOKEN;

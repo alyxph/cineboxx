@@ -7,6 +7,9 @@ import { tabSubjects, catalogItems } from './moviebox-tabs.js';
 const GATEWAY_SECRET_ONLINE = '76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O';
 const API_HOSTS = [
   'apig.inmoviebox.com',
+  'api6.aoneroom.com',
+  'api3.aoneroom.com',
+  'api4sg.aoneroom.com',
   'api.inmoviebox.com',
   'api.aoneroom.com',
 ];
@@ -269,6 +272,58 @@ export async function getVisitorToken(force = false) {
           globalMovieboxState.authFailure = { reason: ['TimeoutError', 'AbortError'].includes(err.name)
             ? 'timeout' : err instanceof SyntaxError ? 'respons non-JSON' : 'koneksi gagal' };
           console.error('[MovieBox] Visitor login error', { host, ...globalMovieboxState.authFailure });
+        }
+      }
+      // Secondary mobile bootstrap: some hosts/IPs reject visitor-login (403)
+      // while tab-operating still issues a guest token via the x-user response header.
+      if (globalMovieboxState.authFailure?.reason !== 'validasi signature') {
+        for (const host of hostsToTry) {
+          try {
+            const tabUrl = new URL(`https://${host}/wefeed-mobile-bff/tab-operating`);
+            tabUrl.searchParams.set('host', host);
+            tabUrl.searchParams.set('page', '1');
+            tabUrl.searchParams.set('tabId', '0');
+            tabUrl.searchParams.set('version', '');
+            const ts = Date.now();
+            const res = await fetch(tabUrl.toString(), {
+              method: 'GET',
+              headers: {
+                'User-Agent': 'MovieBox/4.0.02 (Android 14; Pixel 6)',
+                Accept: 'application/json',
+                'Content-Type': 'application/json;charset=UTF-8',
+                'X-M-Version': '4.0.02',
+                Referer: `https://${host}/`,
+                'X-Sign-Version': '2.0',
+                'X-Client-Token': generateClientToken(),
+                'X-Client-Info': JSON.stringify(getDeviceClientInfo()),
+                'X-Client-Status': '0',
+                'X-Play-Mode': '2',
+                appid: '4U01pxRu278GqCZKY9',
+                region: 'IN',
+                lang: 'en',
+                os: 'android',
+                'X-Timestamp': String(ts),
+                'x-tr-signature': generateTrSignature('GET', tabUrl.toString(), '', ts),
+              },
+              cache: 'no-store',
+              signal: AbortSignal.timeout(6000),
+            });
+            if (!res.ok) continue;
+            const xUserRaw = res.headers?.get?.('x-user');
+            if (!xUserRaw) continue;
+            const xUser = JSON.parse(xUserRaw);
+            if (xUser?.token) {
+              globalMovieboxState.activeHost = host;
+              globalMovieboxState.token = xUser.token;
+              globalMovieboxState.userId = String(xUser.userId || xUser.uid || '');
+              globalMovieboxState.tokenExpiry = Date.now() + 24 * 60 * 60 * 1000;
+              globalMovieboxState.authFailure = null;
+              console.log('[MovieBox] Tab-operating x-user bootstrap successful on', host);
+              return globalMovieboxState.token;
+            }
+          } catch {
+            // Keep prior authFailure intact if secondary bootstrap cannot connect
+          }
         }
       }
       return null;
@@ -730,82 +785,179 @@ export async function getMovieboxDiscover({
  * Fetch video list for a category
  */
 export async function getMovieboxVideos({ categoryId = 'trending', page = 1 } = {}) {
-  if (categoryId === 'kids') {
-    const kidsCacheKey = `mb_kids_tab23_v1_${page}`;
-    return dedupe(kidsCacheKey, async () => {
-      const json = await movieboxRequest('GET', '/wefeed-mobile-bff/tab-operating', {
-        tabId: 23, page, pageSize: 50,
+  const safePage = Math.max(1, Number(page) || 1);
+  const runMobile = async () => {
+    if (categoryId === 'kids') {
+      const kidsCacheKey = `mb_kids_tab23_v1_${safePage}`;
+      return dedupe(kidsCacheKey, async () => {
+        const json = await movieboxRequest('GET', '/wefeed-mobile-bff/tab-operating', {
+          tabId: 23, page: safePage, pageSize: 50,
+        });
+        if (json?.code !== undefined && ![0, 200].includes(Number(json.code))) {
+          throw new Error('Kategori Kids sedang tidak tersedia.');
+        }
+        const titles = tabSubjects(json?.data);
+        const seen = new Set();
+        const videos = collapseVariantVideos(titles.map(mapSubjectToVideo).filter((video) => {
+          if (!video || seen.has(video.id)) return false;
+          seen.add(video.id);
+          return true;
+        }));
+        const result = { videos, page: safePage, hasMore: json?.data?.pager?.hasMore !== undefined
+          ? Boolean(json.data.pager.hasMore) : titles.length >= 50 };
+        if (videos.length) setCached(kidsCacheKey, result, 300);
+        return result;
       });
-      if (json?.code !== undefined && ![0, 200].includes(Number(json.code))) {
-        throw new Error('Kategori Kids sedang tidak tersedia.');
+    }
+    if (categoryId === 'indonesia') {
+      return getIndonesianVideos(safePage);
+    }
+    if (categoryId === 'asian') {
+      return getAsianVideos(safePage);
+    }
+
+    const discoverFilter = DISCOVER_CATEGORY_FILTERS[categoryId];
+    if (discoverFilter) {
+      return getMovieboxDiscover({ ...discoverFilter, page: safePage });
+    }
+
+    const cacheKey = `mb_videos_v6_${categoryId}_${safePage}`;
+    return dedupe(cacheKey, async () => {
+      const cached = getCached(cacheKey);
+      if (cached) return cached;
+
+      const catMap = {
+        trending: 'trending',
+        movie: 'movie',
+        tv: 'tv',
+        anime: 'anime',
+        asian: 'asian',
+        western: 'western',
+      };
+
+      const type = catMap[categoryId] || 'trending';
+      const json = await movieboxRequest('POST', '/wefeed-mobile-bff/subject-api/genre-top', {}, {
+        type,
+        page: safePage,
+        perPage: 24,
+      });
+
+      const rawList = catalogItems(json?.data);
+      const popularity = (item) => {
+        const value = (item?.info || item?.subject || item)?.popularity;
+        return value !== null && value !== undefined && value !== '' ? Number(value) : NaN;
+      };
+      // Use explicit popularity scores when supplied. Otherwise keep the provider's
+      // Trending ranking, without substituting IMDb ratings or movie/series priority.
+      const rankedList = type === 'trending' && rawList.every((item) => Number.isFinite(popularity(item)))
+        ? [...rawList].sort((a, b) => popularity(b) - popularity(a))
+        : rawList;
+      const videos = collapseVariantVideos(rankedList.map(mapSubjectToVideo).filter(Boolean));
+
+      const hasMore = json?.data?.pager?.hasMore !== undefined
+        ? Boolean(json.data.pager.hasMore) : rawList.length >= 24;
+
+      const result = { videos, page: safePage, hasMore };
+      if (videos.length > 0) {
+        setCached(cacheKey, result, 300);
       }
-      const titles = tabSubjects(json?.data);
-      const seen = new Set();
-      const videos = collapseVariantVideos(titles.map(mapSubjectToVideo).filter((video) => {
-        if (!video || seen.has(video.id)) return false;
-        seen.add(video.id);
-        return true;
-      }));
-      const result = { videos, page, hasMore: json?.data?.pager?.hasMore !== undefined
-        ? Boolean(json.data.pager.hasMore) : titles.length >= 50 };
-      if (videos.length) setCached(kidsCacheKey, result, 300);
       return result;
     });
-  }
-  if (categoryId === 'indonesia') {
-    return getIndonesianVideos(page);
-  }
-  if (categoryId === 'asian') {
-    return getAsianVideos(page);
-  }
+  };
 
-  const discoverFilter = DISCOVER_CATEGORY_FILTERS[categoryId];
-  if (discoverFilter) {
-    return getMovieboxDiscover({ ...discoverFilter, page });
-  }
-
-  const cacheKey = `mb_videos_v6_${categoryId}_${page}`;
-  return dedupe(cacheKey, async () => {
-    const cached = getCached(cacheKey);
-    if (cached) return cached;
-
-    const catMap = {
-      trending: 'trending',
-      movie: 'movie',
-      tv: 'tv',
-      anime: 'anime',
-      asian: 'asian',
-      western: 'western',
-    };
-
-    const type = catMap[categoryId] || 'trending';
-    const json = await movieboxRequest('POST', '/wefeed-mobile-bff/subject-api/genre-top', {}, {
-      type,
-      page,
-      perPage: 24,
-    });
-
-    const rawList = catalogItems(json?.data);
-    const popularity = (item) => {
-      const value = (item?.info || item?.subject || item)?.popularity;
-      return value !== null && value !== undefined && value !== '' ? Number(value) : NaN;
-    };
-    // Use explicit popularity scores when supplied. Otherwise keep the provider's
-    // Trending ranking, without substituting IMDb ratings or movie/series priority.
-    const rankedList = type === 'trending' && rawList.every((item) => Number.isFinite(popularity(item)))
-      ? [...rawList].sort((a, b) => popularity(b) - popularity(a))
-      : rawList;
-    const videos = collapseVariantVideos(rankedList.map(mapSubjectToVideo).filter(Boolean));
-
-    const hasMore = json?.data?.pager?.hasMore !== undefined
-      ? Boolean(json.data.pager.hasMore) : rawList.length >= 24;
-
-    const result = { videos, page, hasMore };
-    if (videos.length > 0) {
-      setCached(cacheKey, result, 300);
+  try {
+    return await runMobile();
+  } catch (mobileErr) {
+    console.warn(`[MovieBox] Mobile catalog failed for ${categoryId} (${mobileErr.message}), trying Web H5 fallback`);
+    try {
+      return await fetchWebH5Videos({ categoryId, page: safePage });
+    } catch {
+      throw mobileErr;
     }
-    return result;
+  }
+}
+
+function buildSeasonsList(rawSeasons = [], subjectId) {
+  return rawSeasons.map((s) => {
+    const sNum = s.se || 1;
+    let epList = [];
+    if (s.allEp && typeof s.allEp === 'string' && s.allEp.trim()) {
+      epList = s.allEp.split(',').map((x) => x.trim()).filter(Boolean);
+    } else if (s.maxEp && Number(s.maxEp) > 0) {
+      epList = Array.from({ length: Number(s.maxEp) }, (_, i) => String(i + 1));
+    } else {
+      epList = ['1'];
+    }
+    return {
+      season: sNum,
+      name: `Season ${sNum}`,
+      episodes: epList.map((epNum) => ({
+        id: `${subjectId}_${sNum}_${epNum}`,
+        episode: Number(epNum) || 1,
+        title: `Episode ${epNum}`,
+      })),
+    };
   });
+}
+
+function buildMovieboxDetailResult(subjectId, data, seasons = []) {
+  const isSeries = data.subjectType === 2;
+  if (seasons.length === 0 && isSeries) {
+    seasons = [{
+      season: 1,
+      name: 'Season 1',
+      episodes: [{ id: String(subjectId), episode: 1, title: 'Episode 1' }],
+    }];
+  }
+
+  const poster = data.cover?.url || data.poster?.url || data.stills?.url || '';
+  const score = String(data.imdbRatingValue || data.score || '');
+  const titleInfo = splitTitleVersion(data.title);
+
+  const versions = [];
+  const seenVersionIds = new Set();
+  for (const dub of Array.isArray(data.dubs) ? data.dubs : []) {
+    const versionId = String(dub?.subjectId || '');
+    if (!versionId || seenVersionIds.has(versionId)) continue;
+    seenVersionIds.add(versionId);
+    versions.push({
+      id: versionId,
+      name: String(dub.lanName || dub.lanCode || 'Versi'),
+      language: String(dub.lanCode || ''),
+      original: Boolean(dub.original),
+    });
+  }
+  if (versions.length === 0) {
+    versions.push({ id: String(subjectId), name: 'Original Audio', language: '', original: true });
+  }
+
+  const genres = typeof data.genre === 'string'
+    ? data.genre.split(',').map((s) => s.trim()).filter(Boolean)
+    : (Array.isArray(data.genre) ? data.genre : []);
+  const year = data.releaseDate ? String(data.releaseDate).slice(0, 4) : '';
+  const rating = score && score !== '0' ? score : '';
+  const desc = data.description?.trim() || (Array.isArray(data.explains) && data.explains.length > 0 ? data.explains.join('\n') : '') || data.aka || '';
+
+  return {
+    id: String(subjectId),
+    title: titleInfo.baseTitle || data.title,
+    description: desc,
+    synopsis: desc,
+    poster,
+    score: rating || 'N/A',
+    rating,
+    releaseDate: data.releaseDate || '',
+    year,
+    genre: data.genre || '',
+    genres,
+    duration: data.duration || '',
+    durationSeconds: Number(data.durationSeconds) || 0,
+    type: isSeries ? 'tv' : 'movie',
+    modelId: 'Moviebox',
+    seasons,
+    versions,
+    rawDetail: data,
+  };
 }
 
 /**
@@ -817,119 +969,36 @@ export async function getMovieboxDetail(subjectId) {
     const cached = getCached(cacheKey);
     if (cached) return cached;
 
-    const json = await movieboxRequest('GET', '/wefeed-mobile-bff/subject-api/get', { subjectId });
-    const data = json?.data;
-    if (!data || !data.title) {
-      throw new Error('Film Moviebox tidak ditemukan.');
-    }
+    try {
+      const json = await movieboxRequest('GET', '/wefeed-mobile-bff/subject-api/get', { subjectId });
+      const data = json?.data;
+      if (!data || !data.title) {
+        throw new Error('Film Moviebox tidak ditemukan.');
+      }
 
-    const isSeries = data.subjectType === 2;
-    let seasons = [];
+      let seasons = [];
+      if (data.subjectType === 2) {
+        try {
+          const sJson = await movieboxRequest('GET', '/wefeed-mobile-bff/subject-api/season-info', { subjectId });
+          seasons = buildSeasonsList(sJson?.data?.seasons || [], subjectId);
+        } catch (e) {
+          console.warn('[MovieBox] Failed to fetch season-info:', e);
+        }
+      }
 
-    if (isSeries) {
+      const result = buildMovieboxDetailResult(subjectId, data, seasons);
+      setCached(cacheKey, result, 600);
+      return result;
+    } catch (mobileErr) {
+      console.warn(`[MovieBox] Mobile detail failed for ${subjectId} (${mobileErr.message}), trying Web H5 fallback`);
       try {
-        const sJson = await movieboxRequest('GET', '/wefeed-mobile-bff/subject-api/season-info', { subjectId });
-        const rawSeasons = sJson?.data?.seasons || [];
-
-        seasons = rawSeasons.map((s) => {
-          const sNum = s.se || 1;
-          let epList = [];
-
-          if (s.allEp && typeof s.allEp === 'string' && s.allEp.trim()) {
-            epList = s.allEp.split(',').map((x) => x.trim()).filter(Boolean);
-          } else if (s.maxEp && Number(s.maxEp) > 0) {
-            epList = Array.from({ length: Number(s.maxEp) }, (_, i) => String(i + 1));
-          } else {
-            epList = ['1'];
-          }
-
-          return {
-            season: sNum,
-            name: `Season ${sNum}`,
-            episodes: epList.map((epNum) => ({
-              id: `${subjectId}_${sNum}_${epNum}`,
-              episode: Number(epNum) || 1,
-              title: `Episode ${epNum}`,
-            })),
-          };
-        });
-      } catch (e) {
-        console.warn('[MovieBox] Failed to fetch season-info:', e);
+        const h5Result = await fetchWebH5Detail(subjectId);
+        setCached(cacheKey, h5Result, 600);
+        return h5Result;
+      } catch {
+        throw mobileErr;
       }
     }
-
-    if (seasons.length === 0 && isSeries) {
-      seasons = [
-        {
-          season: 1,
-          name: 'Season 1',
-          episodes: [
-            {
-              id: String(subjectId),
-              episode: 1,
-              title: 'Episode 1',
-            },
-          ],
-        },
-      ];
-    }
-
-    const poster = data.cover?.url || data.poster?.url || data.stills?.url || '';
-    const score = String(data.imdbRatingValue || data.score || '');
-    const titleInfo = splitTitleVersion(data.title);
-
-    const versions = [];
-    const seenVersionIds = new Set();
-    for (const dub of Array.isArray(data.dubs) ? data.dubs : []) {
-      const versionId = String(dub?.subjectId || '');
-      if (!versionId || seenVersionIds.has(versionId)) continue;
-      seenVersionIds.add(versionId);
-      versions.push({
-        id: versionId,
-        name: String(dub.lanName || dub.lanCode || 'Versi'),
-        language: String(dub.lanCode || ''),
-        original: Boolean(dub.original),
-      });
-    }
-    if (versions.length === 0) {
-      versions.push({
-        id: String(subjectId),
-        name: 'Original Audio',
-        language: '',
-        original: true,
-      });
-    }
-
-    const genres = typeof data.genre === 'string'
-      ? data.genre.split(',').map((s) => s.trim()).filter(Boolean)
-      : (Array.isArray(data.genre) ? data.genre : []);
-    const year = data.releaseDate ? String(data.releaseDate).slice(0, 4) : '';
-    const rating = score && score !== '0' ? score : '';
-    const desc = data.description?.trim() || (Array.isArray(data.explains) && data.explains.length > 0 ? data.explains.join('\n') : '') || data.aka || '';
-
-    const result = {
-      id: String(subjectId),
-      title: titleInfo.baseTitle || data.title,
-      description: desc,
-      synopsis: desc,
-      poster,
-      score: rating || 'N/A',
-      rating,
-      releaseDate: data.releaseDate || '',
-      year,
-      genre: data.genre || '',
-      genres,
-      duration: data.duration || '',
-      durationSeconds: Number(data.durationSeconds) || 0,
-      type: isSeries ? 'tv' : 'movie',
-      modelId: 'Moviebox',
-      seasons,
-      versions,
-      rawDetail: data,
-    };
-
-    setCached(cacheKey, result, 600);
-    return result;
   });
 }
 
@@ -967,6 +1036,128 @@ const WEB_PLAY_DOMAINS = [
   'https://h5-api.aoneroom.com',
 ];
 const WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const WEB_H5_FILTER_MAP = {
+  movie: { channelId: 1 },
+  tv: { channelId: 2 },
+  anime: { channelId: 1006 },
+  kids: { channelId: 1005 },
+  'film-indo': { channelId: 1, country: 'Indonesia' },
+  'series-indo': { channelId: 2, country: 'Indonesia' },
+  'komedi-indo': { channelId: 1, country: 'Indonesia', genre: 'Comedy' },
+  indonesia: { country: 'Indonesia' },
+  asian: { country: 'Korea' },
+  western: { country: 'United States' },
+};
+
+async function fetchWebH5Json(path, { method = 'GET', body = null, token = '' } = {}) {
+  let lastError = null;
+  for (const domain of WEB_PLAY_DOMAINS) {
+    try {
+      const res = await fetch(`${domain}${path}`, {
+        method,
+        headers: {
+          'User-Agent': WEB_USER_AGENT,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'x-client-info': '{"timezone":"Asia/Jakarta"}',
+          Origin: domain,
+          Referer: `${domain}/`,
+          ...(token ? { Cookie: `token=${token}`, Authorization: `Bearer ${token}` } : {}),
+        },
+        ...(body !== null ? { body: JSON.stringify(body) } : {}),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        lastError = new Error(`Web H5 HTTP ${res.status}`);
+        continue;
+      }
+      const json = await res.json();
+      if (![0, 200].includes(Number(json?.code))) {
+        lastError = new Error(json?.message || `Web H5 code ${json?.code}`);
+        continue;
+      }
+      return { json, res, domain };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('Web H5 MovieBox tidak merespons.');
+}
+
+async function fetchWebH5Token(force = false) {
+  if (!force && globalMovieboxState.webToken && Date.now() < (globalMovieboxState.webTokenExpiry || 0)) {
+    return globalMovieboxState.webToken;
+  }
+  const { res } = await fetchWebH5Json('/wefeed-h5api-bff/home?host=moviebox.ph');
+  let token = '';
+  try {
+    token = JSON.parse(res.headers?.get?.('x-user') || '{}').token || '';
+  } catch {}
+  if (!token) {
+    const cookie = res.headers?.get?.('set-cookie') || '';
+    token = cookie.match(/\btoken=([^;]+)/)?.[1] || '';
+  }
+  if (token) {
+    globalMovieboxState.webToken = token;
+    globalMovieboxState.webTokenExpiry = Date.now() + 12 * 60 * 60 * 1000;
+  }
+  return token;
+}
+
+async function fetchWebH5Videos({ categoryId = 'trending', page = 1 } = {}) {
+  const cacheKey = `mb_h5_videos_${categoryId}_${page}`;
+  return dedupe(cacheKey, async () => {
+    const cached = getCached(cacheKey);
+    if (cached) return cached;
+
+    const filter = WEB_H5_FILTER_MAP[categoryId];
+    let rawList = [];
+    let hasMore = false;
+
+    if (filter) {
+      const { json } = await fetchWebH5Json('/wefeed-h5api-bff/subject/filter', {
+        method: 'POST',
+        body: { page, perPage: 24, ...filter },
+      });
+      rawList = json?.data?.items || [];
+      hasMore = json?.data?.pager?.hasMore !== undefined ? Boolean(json.data.pager.hasMore) : rawList.length >= 24;
+    } else {
+      const { json } = await fetchWebH5Json(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=24`);
+      rawList = json?.data?.subjectList || json?.data?.items || [];
+      hasMore = rawList.length >= 24;
+    }
+
+    const videos = collapseVariantVideos(rawList.map(mapSubjectToVideo).filter(Boolean));
+    const result = { videos, page, hasMore };
+    if (videos.length > 0) setCached(cacheKey, result, 300);
+    return result;
+  });
+}
+
+async function fetchWebH5Detail(subjectId) {
+  const { json } = await fetchWebH5Json(`/wefeed-h5api-bff/detail?subjectId=${encodeURIComponent(subjectId)}`);
+  const subject = json?.data?.subject;
+  if (!subject || !subject.title) {
+    throw new Error('Film Moviebox tidak ditemukan.');
+  }
+  const seasons = buildSeasonsList(json?.data?.resource?.seasons || [], subjectId);
+  return buildMovieboxDetailResult(subjectId, subject, seasons);
+}
+
+async function fetchWebH5Search(query, page = 1) {
+  const token = await fetchWebH5Token();
+  const { json } = await fetchWebH5Json('/wefeed-h5api-bff/subject/search', {
+    method: 'POST',
+    token,
+    body: { keyword: query, page, perPage: 20, subjectType: 0 },
+  });
+  const items = json?.data?.items || [];
+  const videos = collapseVariantVideos(items.map(mapSubjectToVideo).filter(Boolean));
+  const hasMore = json?.data?.pager?.hasMore !== undefined ? Boolean(json.data.pager.hasMore) : videos.length >= 20;
+  return { videos, page, hasMore };
+}
 
 function extractDetailPath(detailUrlOrPath = '') {
   const clean = String(detailUrlOrPath || '').trim().replace(/\/+$/, '');
@@ -1168,7 +1359,7 @@ async function resolveMovieboxSource(subjectId, episodeId = '') {
   try {
     const detailPath = extractDetailPath(detail?.rawDetail?.detailUrl || detail?.rawDetail?.detailPath || '');
     if (detailPath) {
-      const token = await getVisitorToken().catch(() => '');
+      const token = (await getVisitorToken().catch(() => '')) || (await fetchWebH5Token().catch(() => ''));
       const webData = await fetchWebH5Source({
         subjectId,
         se: isSeries ? season : 0,
@@ -1540,29 +1731,36 @@ export async function searchMoviebox(query, page = 1) {
       q: cleanQ,
     };
 
-    const json = await movieboxRequest('POST', '/wefeed-mobile-bff/subject-api/search/v2', {}, payload);
-    const results = json?.data?.results || [];
-    const subjects = [];
+    try {
+      const json = await movieboxRequest('POST', '/wefeed-mobile-bff/subject-api/search/v2', {}, payload);
+      const results = json?.data?.results || [];
+      const subjects = [];
 
-    for (const res of results) {
-      if (Array.isArray(res.subjects)) {
-        subjects.push(...res.subjects);
+      for (const res of results) {
+        if (Array.isArray(res.subjects)) {
+          subjects.push(...res.subjects);
+        }
+      }
+
+      if (subjects.length === 0 && Array.isArray(json?.data?.list)) {
+        subjects.push(...json.data.list);
+      }
+
+      const videos = collapseVariantVideos(subjects.map(mapSubjectToVideo).filter(Boolean));
+      const hasMore = videos.length >= 20;
+      const result = { videos, page, hasMore };
+      if (videos.length > 0) setCached(cacheKey, result, 300);
+      return result;
+    } catch (mobileErr) {
+      console.warn(`[MovieBox] Mobile search failed (${mobileErr.message}), trying Web H5 fallback`);
+      try {
+        const result = await fetchWebH5Search(cleanQ, page);
+        if (result.videos.length > 0) setCached(cacheKey, result, 300);
+        return result;
+      } catch {
+        throw mobileErr;
       }
     }
-
-    if (subjects.length === 0 && Array.isArray(json?.data?.list)) {
-      subjects.push(...json.data.list);
-    }
-
-    const videos = collapseVariantVideos(subjects.map(mapSubjectToVideo).filter(Boolean));
-
-    const hasMore = videos.length >= 20;
-
-    const result = { videos, page, hasMore };
-    if (videos.length > 0) {
-      setCached(cacheKey, result, 300);
-    }
-    return result;
   });
 }
 
